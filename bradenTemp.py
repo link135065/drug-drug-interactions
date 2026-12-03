@@ -55,42 +55,14 @@ num_nodes = graph_dict["num_nodes"]
 num_edges = graph_dict["edge_index"].shape[1]
 
 print(f"Number of nodes (drugs): {num_nodes}")
-print(f"Number of edges (drug-drug interactions): {num_edges}")
+print(f"Number of edges (drug-drug interactions): {num_edges//2}")
 
-# Node features?
-if "node_feat" in graph_dict and graph_dict["node_feat"] is not None:
-    print(f"Node features shape: {graph_dict['node_feat'].shape}")
-else:
-    print("Node features: None (ogbl-ddi has no built-in drug features)")
-
-# Edge meaning
-print("Edges represent: Known drug-drug interactions (DDIs).")
-print("Each edge (u, v) means drug u interacts with drug v.")
-
-# Show a few example edges
-edge_index_np = graph_dict["edge_index"]
-print("\nExample interactions (first 10 edges):")
-for i in range(min(10, edge_index_np.shape[1])):
-    u, v = edge_index_np[:, i]
-    print(f"  Drug {u} interacts with Drug {v}")
 
 # Graph density estimate
 density = num_edges / (num_nodes * (num_nodes - 1))
 print(f"\nApproximate graph density: {density:.6f}")
 
 print("\nRaw keys in graph_dict:", list(graph_dict.keys()))
-print("=====================================\n")
-
-# --- Print 10 random node IDs from ogbl-ddi ---
-
-import random
-
-print("\n=== 10 Random Node IDs (each node = a drug) ===")
-
-for node_id in random.sample(range(graph_dict["num_nodes"]), 10):
-    degree = np.count_nonzero(graph_dict["edge_index"] == node_id)
-    print(f"Node {node_id} - {degree} interactions")
-
 print("=====================================\n")
 
 
@@ -107,10 +79,7 @@ import torch.nn as nn
 
 from torch.utils.data import DataLoader
 
-NUM_NODES = data.num_nodes
-EMB_DIM = 128  # Typical latent dimension (64, 128, or 256)
-DROPOUT = 0.3  # Dropout rate for regularization (default: 0.3)
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
 
 
 class GraphEncoder(nn.Module):
@@ -124,7 +93,8 @@ class GraphEncoder(nn.Module):
 
     # Layer 1 & Layer 2 of Message Passing.
     # First convulution layer then batch normalization to stabilize coeffs in weights
-    # Covers  roughly 250,000 edges, 1/8 of edges, but should cover most nodes.
+    # Covers  roughly 250,000 edges, 1/4 of edges, but should cover most nodes.
+    # Or over whole graph?
     self.conv1 = SAGEConv(emb_dim, emb_dim)
     self.bn1 = nn.BatchNorm1d(emb_dim)
 
@@ -161,7 +131,7 @@ class LinkDecoder(nn.Module):
     )
 
   def forward(self, h, edge_pairs):
-    # edge_pairs has shape [4267, 2]
+    # edge_pairs has shape [batch size, 2]
     drug_a = edge_pairs[:, 0]
     drug_b = edge_pairs[:, 1]
 
@@ -170,7 +140,7 @@ class LinkDecoder(nn.Module):
 
     # Pass through the fully connected model to get 1 score per pair
     score = self.network(pair_vector)
-    return score.squeeze(-1)  # Shape: [4267]
+    return score.squeeze(-1)  # Shape: [batch size]
 
 
 class DDIModel(nn.Module):
@@ -221,11 +191,12 @@ def train_epoch(
     optimizer.step()  # Update all weights
 
     total_loss += loss.item()
-    print(
-        f"Epoch {epoch}/{epochs} | Batch {batch_number}/{num_batches} "
-        f"| Loss: {loss.item():.4f}",
-        flush=True,
-    )
+    if batch_number % 5 == 0 or batch_number == num_batches:
+        print(
+            f"Epoch {epoch}/{epochs} | Batch {batch_number}/{num_batches} "
+            f"| Loss: {loss.item():.4f}",
+            flush=True,
+        )
 
   return total_loss / num_batches
 
@@ -284,10 +255,15 @@ def evaluate(model, adj_edge_index, split_edge, evaluator, device):
 
 
 def main():
+    NUM_NODES = data.num_nodes
+    DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     # Hyperparameters
+    EMB_DIM = 128  # Typical latent dimension (64, 128, or 256)
+    DROPOUT = 0.6  # Dropout rate for regularization (default: 0.3)
     LR = 0.005
     BATCH_SIZE = 65536
-    EPOCHS = 20
+    EPOCHS = 100
 
     device = DEVICE
     print(f"Running on device: {device}", flush=True)
