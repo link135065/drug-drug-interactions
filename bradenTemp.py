@@ -203,7 +203,16 @@ def train_epoch(
 
 
 # Initialize the official OGB grader for ogbl-ddi
-evaluator = Evaluator(name='ogbl-ddi')  #
+evaluator = Evaluator(name='ogbl-ddi')
+
+def compute_hits_at_k(y_pred_pos, y_pred_neg, k_list=(20, 50, 100)):
+  results = {}
+  for k in k_list:
+    # Find the k-th highest negative score (0-indexed: k - 1)
+    kth_neg_score = torch.topk(y_pred_neg, k).values[-1]
+    hits_k = (y_pred_pos > kth_neg_score).float().mean().item()
+    results[f'hits@{k}'] = hits_k
+  return results
 
 
 @torch.no_grad()  # 1. Disable gradient tracking (saves VRAM & runs much faster)
@@ -231,6 +240,8 @@ def evaluate(model, adj_edge_index, split_edge, evaluator, device):
       'y_pred_neg': neg_valid_pred,
   })['hits@20']
 
+  valid_hits_at_k = compute_hits_at_k(pos_valid_pred, neg_valid_pred, k_list=(50, 100))
+
   # 5. Score Test Set
   pos_test_pred = get_predictions(split_edge['test']['edge'])
   neg_test_pred = get_predictions(split_edge['test']['edge_neg'])
@@ -239,19 +250,13 @@ def evaluate(model, adj_edge_index, split_edge, evaluator, device):
       'y_pred_neg': neg_test_pred,
   })['hits@20']
 
-  test_labels = np.concatenate(
-      (
-          np.ones(pos_test_pred.shape[0], dtype=np.int64),
-          np.zeros(neg_test_pred.shape[0], dtype=np.int64),
-      )
-  )
-  test_scores = np.concatenate(
-      (pos_test_pred.numpy(), neg_test_pred.numpy())
-  )
-  test_roc_auc = roc_auc_score(test_labels, test_scores)
-  test_average_precision = average_precision_score(test_labels, test_scores)
+  test_hits_at_k = compute_hits_at_k(pos_test_pred, neg_test_pred, k_list=(50, 100))
 
-  return valid_hits, test_hits, test_roc_auc, test_average_precision
+  
+  valid_hits_at_k = {f'valid_{k}': v for k, v in valid_hits_at_k.items()}
+  test_hits_at_k = {f'test_{k}': v for k, v in test_hits_at_k.items()}
+
+  return valid_hits, test_hits, valid_hits_at_k, test_hits_at_k
 
 
 def main():
@@ -280,8 +285,6 @@ def main():
 
     best_valid_hits = 0.0
     final_test_hits = 0.0
-    final_test_roc_auc = 0.0
-    final_test_average_precision = 0.0
 
     # Training Loop
     for epoch in range(1, EPOCHS + 1):
@@ -300,7 +303,7 @@ def main():
         # Evaluate every 5 epochs to keep training fast
         if epoch % 5 == 0 or epoch == 1:
             print(f"Evaluating after epoch {epoch}/{EPOCHS}...", flush=True)
-            valid_hits, test_hits, test_roc_auc, test_average_precision = evaluate(
+            valid_hits, test_hits, valid_k, test_k = evaluate(
                 model, adj_edge_index, split_edge, evaluator, device
             )
 
@@ -308,15 +311,15 @@ def main():
             if valid_hits > best_valid_hits:
                 best_valid_hits = valid_hits
                 final_test_hits = test_hits
-                final_test_roc_auc = test_roc_auc
-                final_test_average_precision = test_average_precision
                 torch.save(model.state_dict(), 'best_sage_model.pt')
 
             print(
                 f"Epoch {epoch:03d}/{EPOCHS} complete | Mean loss: {loss:.4f} | "
                 f"Valid Hits@20: {valid_hits:.4f} | Test Hits@20: {test_hits:.4f} | "
-                f"Test ROC-AUC: {test_roc_auc:.4f} | "
-                f"Test AP: {test_average_precision:.4f} | "
+                f"Valid Hits@50: {valid_k.get('valid_50', 0.0):.4f} | "
+                f"Valid Hits@100: {valid_k.get('valid_100', 0.0):.4f} | "
+                f"Test Hits@50: {test_k.get('test_50', 0.0):.4f} | "
+                f"Test Hits@100: {test_k.get('test_100', 0.0):.4f} | "
                 f"Elapsed: {time.perf_counter() - epoch_start:.1f}s",
                 flush=True,
             )
@@ -324,11 +327,9 @@ def main():
     print("\n--- Training Complete ---")
     print(f"Best Valid Hits@20: {best_valid_hits:.4f}")
     print(f"Final Test Hits@20 (at best validation): {final_test_hits:.4f}")
-    print(f"Test ROC-AUC (at best validation): {final_test_roc_auc:.4f}")
-    print(
-        "Test average precision (at best validation): "
-        f"{final_test_average_precision:.4f}"
-    )
+    
+
+
 
 
 if __name__ == "__main__":
