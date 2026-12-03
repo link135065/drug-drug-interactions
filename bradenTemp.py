@@ -1,7 +1,9 @@
 from pathlib import Path
+import time
 import numpy as np
 import torch
 from ogb.linkproppred import LinkPropPredDataset, Evaluator
+from sklearn.metrics import average_precision_score, roc_auc_score
 from torch_geometric.data import Data
 dataset_root = Path("dataset")
 dataset_directory = dataset_root / "ogbl_ddi"
@@ -179,11 +181,14 @@ class DDIModel(nn.Module):
     self.decoder = LinkDecoder(emb_dim, dropout)
 
 
-def train_epoch(model, train_loader, adj_edge_index, optimizer, num_nodes, device):
+def train_epoch(
+    model, train_loader, adj_edge_index, optimizer, num_nodes, device, epoch, epochs
+):
   model.train()  # Turns ON Dropout and BatchNorm training behavior
   total_loss = 0
+  num_batches = len(train_loader)
 
-  for pos_edge in train_loader:
+  for batch_number, pos_edge in enumerate(train_loader, start=1):
     pos_edge = pos_edge.to(device)  # Shape: [65536, 2]
     optimizer.zero_grad()  # 1. Clear old gradients from previous batch
 
@@ -194,7 +199,13 @@ def train_epoch(model, train_loader, adj_edge_index, optimizer, num_nodes, devic
     pos_logits = model.decoder(h, pos_edge)
 
     # 4. NEGATIVE SAMPLING & DECODE: Invent 65,536 random pairs & score them
-    neg_edge = torch.randint(0, num_nodes, pos_edge.size(), dtype=torch.long).to(device)
+    from torch_geometric.utils import negative_sampling
+
+    neg_edge = negative_sampling(
+        edge_index=adj_edge_index,
+        num_nodes=num_nodes,
+        num_neg_samples=pos_edge.size(0),
+    ).t().contiguous().to(device)
     neg_logits = model.decoder(h, neg_edge)
 
     # 5. LOSS & BACKPROP: Push pos_logits UP, push neg_logits DOWN
@@ -210,8 +221,13 @@ def train_epoch(model, train_loader, adj_edge_index, optimizer, num_nodes, devic
     optimizer.step()  # Update all weights
 
     total_loss += loss.item()
+    print(
+        f"Epoch {epoch}/{epochs} | Batch {batch_number}/{num_batches} "
+        f"| Loss: {loss.item():.4f}",
+        flush=True,
+    )
 
-  return total_loss / len(train_loader)
+  return total_loss / num_batches
 
 
 
@@ -252,38 +268,63 @@ def evaluate(model, adj_edge_index, split_edge, evaluator, device):
       'y_pred_neg': neg_test_pred,
   })['hits@20']
 
-  return valid_hits, test_hits
+  test_labels = np.concatenate(
+      (
+          np.ones(pos_test_pred.shape[0], dtype=np.int64),
+          np.zeros(neg_test_pred.shape[0], dtype=np.int64),
+      )
+  )
+  test_scores = np.concatenate(
+      (pos_test_pred.numpy(), neg_test_pred.numpy())
+  )
+  test_roc_auc = roc_auc_score(test_labels, test_scores)
+  test_average_precision = average_precision_score(test_labels, test_scores)
 
-
-
+  return valid_hits, test_hits, test_roc_auc, test_average_precision
 
 
 def main():
     # Hyperparameters
     LR = 0.005
-    BATCH_SIZE = 500
-    EPOCHS = 5
+    BATCH_SIZE = 65536
+    EPOCHS = 20
 
     device = DEVICE
-    print(f"Running on device: {device}")
+    print(f"Running on device: {device}", flush=True)
 
     train_loader = DataLoader(train_edges, batch_size=BATCH_SIZE, shuffle=True)
+    print(
+        f"Training for {EPOCHS} epochs; batch size {BATCH_SIZE} "
+        f"({len(train_loader)} batches per epoch).",
+        flush=True,
+    )
     adj_edge_index = data.edge_index.to(device)
     model = DDIModel(NUM_NODES, EMB_DIM, DROPOUT).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
 
     best_valid_hits = 0.0
     final_test_hits = 0.0
+    final_test_roc_auc = 0.0
+    final_test_average_precision = 0.0
 
     # Training Loop
     for epoch in range(1, EPOCHS + 1):
+        epoch_start = time.perf_counter()
         loss = train_epoch(
-            model, train_loader, adj_edge_index, optimizer, NUM_NODES, device
+            model,
+            train_loader,
+            adj_edge_index,
+            optimizer,
+            NUM_NODES,
+            device,
+            epoch,
+            EPOCHS,
         )
 
         # Evaluate every 5 epochs to keep training fast
         if epoch % 5 == 0 or epoch == 1:
-            valid_hits, test_hits = evaluate(
+            print(f"Evaluating after epoch {epoch}/{EPOCHS}...", flush=True)
+            valid_hits, test_hits, test_roc_auc, test_average_precision = evaluate(
                 model, adj_edge_index, split_edge, evaluator, device
             )
 
@@ -291,16 +332,27 @@ def main():
             if valid_hits > best_valid_hits:
                 best_valid_hits = valid_hits
                 final_test_hits = test_hits
+                final_test_roc_auc = test_roc_auc
+                final_test_average_precision = test_average_precision
                 torch.save(model.state_dict(), 'best_sage_model.pt')
 
             print(
-                f"Epoch {epoch:03d} | Loss: {loss:.4f} | "
-                f"Valid Hits@20: {valid_hits:.4f} | Test Hits@20: {test_hits:.4f}"
+                f"Epoch {epoch:03d}/{EPOCHS} complete | Mean loss: {loss:.4f} | "
+                f"Valid Hits@20: {valid_hits:.4f} | Test Hits@20: {test_hits:.4f} | "
+                f"Test ROC-AUC: {test_roc_auc:.4f} | "
+                f"Test AP: {test_average_precision:.4f} | "
+                f"Elapsed: {time.perf_counter() - epoch_start:.1f}s",
+                flush=True,
             )
 
     print("\n--- Training Complete ---")
     print(f"Best Valid Hits@20: {best_valid_hits:.4f}")
     print(f"Final Test Hits@20 (at best validation): {final_test_hits:.4f}")
+    print(f"Test ROC-AUC (at best validation): {final_test_roc_auc:.4f}")
+    print(
+        "Test average precision (at best validation): "
+        f"{final_test_average_precision:.4f}"
+    )
 
 
 if __name__ == "__main__":
