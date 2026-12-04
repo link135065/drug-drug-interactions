@@ -178,6 +178,7 @@ def train_epoch(
         edge_index=adj_edge_index,
         num_nodes=num_nodes,
         num_neg_samples=pos_edge.size(0),
+        force_undirected=True,
     ).t().contiguous().to(device)
     neg_logits = model.decoder(h, neg_edge)
 
