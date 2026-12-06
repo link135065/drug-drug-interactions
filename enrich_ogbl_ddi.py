@@ -19,6 +19,8 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from requests import HTTPError
+
 
 DDI_ZIP_URL = "http://snap.stanford.edu/ogb/data/linkproppred/ddi.zip"
 PUBCHEM_PROPERTY_URL = (
@@ -156,6 +158,8 @@ def wikidata_lookup(drugbank_ids, chunk_size=100):
             print(f"Wikidata lookup failed for chunk {start // chunk_size + 1}: {exc}")
     return found
 
+SUCCESSFUL_CALLS = 0
+FAILED_CALLS = 0
 
 def pubchem_lookup(name):
     if not name:
@@ -169,6 +173,9 @@ def pubchem_lookup(name):
         if not rows:
             return None
         row = rows[0]
+        global SUCCESSFUL_CALLS
+        SUCCESSFUL_CALLS += 1
+        print(SUCCESSFUL_CALLS, "PubChem lookup successful for", name)
         return {
             "pubchem_cid": row.get("CID"),
             "isomeric_smiles": row.get("IsomericSMILES") or row.get("SMILES"),
@@ -176,11 +183,22 @@ def pubchem_lookup(name):
             "inchi": row.get("InChI"),
             "inchikey": row.get("InChIKey"),
         }
-    except Exception:
+    # except HTTPError as e:
+    #     print(type(e), repr(e), str(e))
+    #     print(f"Code = {e.code}")
+    #     if isinstance(e, HTTPError) and e.code == 404:
+    #         print("successfuly failed! :)")
+    #         return {"__NOT_FOUND__": True}
+    except Exception as e:
+        global FAILED_CALLS
+        FAILED_CALLS += 1
+        print(FAILED_CALLS, "PubChem lookup failed for", name, ":", e)
+        if str(e).startswith("HTTP Error 404"):
+            return {"__NOT_FOUND__": True}
         return None
 
 
-def enrich_structures(nodes, max_workers=8, cache_path=None):
+def enrich_structures(nodes, max_workers=1, cache_path=None):
     cache = {}
     if cache_path and cache_path.exists():
         with cache_path.open("r", encoding="utf-8") as f:
@@ -205,7 +223,7 @@ def enrich_structures(nodes, max_workers=8, cache_path=None):
             for field in ("isomeric_smiles", "canonical_smiles", "inchi", "inchikey"):
                 node[field] = node[field] or cached_row.get(field)
 
-    pending = [node for node in nodes.values() if node["name"] and not node["isomeric_smiles"]]
+    pending = [node for node in nodes.values() if node["name"]]
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
             executor.submit(pubchem_lookup, node["name"]): node
@@ -217,8 +235,12 @@ def enrich_structures(nodes, max_workers=8, cache_path=None):
             node = futures[future]
             name = node["name"]
             result = future.result()
-            cache[name] = result
+            if result is None:
+                continue
+            if result.get("__NOT_FOUND__"):
+                cache[name] = result
             if result:
+                cache[name] = result
                 node["pubchem_cid"] = node["pubchem_cid"] or result.get("pubchem_cid")
                 for field in ("isomeric_smiles", "canonical_smiles", "inchi", "inchikey"):
                     node[field] = node[field] or result.get(field)
@@ -254,6 +276,47 @@ def read_edges(raw_edge_path: Path, nodes: dict, descriptions: dict, edge_limit=
             }
             edge_count += 1
 
+def enrich_targets_transporters(nodes: dict, filtered_csv: Path):
+    if not filtered_csv.exists():
+        print(f"Filtered file not found: {filtered_csv}")
+        return
+
+    
+
+    lookup = {}
+
+    with filtered_csv.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+
+        for row in reader:
+            drugbank_id = row["drugbank_id"].strip()
+
+            lookup[drugbank_id] = {
+                "name": row.get("name"),
+                "target": row.get("target"),
+                "transporter": row.get("transporter"),
+            }
+
+    matches = 0
+
+    print(f"Nodes: {len(nodes)}")
+    print(f"Lookup entries: {len(lookup)}")
+
+    for node in nodes.values():
+        enrichment = lookup.get(node["drugbank_id"])
+
+        if enrichment:
+            node["target"] = enrichment["target"]
+            node["transporter"] = enrichment["transporter"]
+            matches += 1
+
+            if (enrichment.get("name") and node["name"] and enrichment["name"] != node["name"]):
+                print(f"Name mismatch for {node['drugbank_id']}: {node['name']} != {enrichment['name']}")
+
+
+
+    print(f"Matched target/transporter data for {matches} nodes")
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -281,10 +344,12 @@ def main():
     cache_path = output_dir / "pubchem_lookup_cache.json"
     enrich_structures(nodes, cache_path=cache_path)
 
+    enrich_targets_transporters(nodes, Path("drugbank_filtered.csv"))
+
     node_output = output_dir / "enriched_nodes.csv"
     node_fields = [
         "node_id", "drugbank_id", "name", "pubchem_cid", "isomeric_smiles",
-        "canonical_smiles", "inchi", "inchikey",
+        "canonical_smiles", "inchi", "inchikey", "target", "transporter",
     ]
     with node_output.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=node_fields, extrasaction="ignore")
