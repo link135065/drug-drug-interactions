@@ -1,4 +1,4 @@
-"""Search GCN/GraphSAGE settings on the official OGB DDI benchmark."""
+"""Search GCN/GraphSAGE settings on benchmark and random DDI splits."""
 
 from __future__ import annotations
 
@@ -12,41 +12,64 @@ import sys
 from contextlib import contextmanager
 from statistics import fmean, stdev
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 from typing import Iterator, Literal
 
 import torch
 from ogb.linkproppred import Evaluator
 from torch.nn import functional as F
-from torch_geometric.utils import negative_sampling
 from torch.utils.data import DataLoader
 
 from part2.data import (
-    OGBDDIData,
+    DDISplit,
     PROJECT_ROOT,
     load_ogb_ddi,
+    make_random_split,
     make_sparse_adjacency,
+    sample_undirected_negatives,
 )
 from part2.features import load_morgan_features
 from part2.models import InputMode, LATENT_DIM, GCNModel, SAGEModel, build_model
 
 
 # The Cartesian product of these lists gives the six comparisons in PLAN2.md.
-MODEL_NAMES: tuple[Literal["gcn", "sage"], ...] = ("gcn", "sage")
+ModelName = Literal["gcn", "sage"]
+MODEL_NAMES: tuple[ModelName, ...] = ("gcn", "sage")
 INPUT_MODES: tuple[InputMode, ...] = ("embeddings", "features", "both")
-BATCH_SIZES = (16_384, 32_768, 65_536)
-TRIALS_PER_SETTING = 8
+TRIALS_PER_SETTING = 5
 MAX_EPOCHS = 100
-VALIDATION_INTERVAL = 15
+VALIDATION_INTERVAL = 5
 EARLY_STOPPING_CHECKS = 3
-LEARNING_RATE_MIN = 1e-4
-LEARNING_RATE_MAX = 1e-2
-DROPOUT_MIN = 0.1
-DROPOUT_MAX = 0.8
 PREDICTION_BATCH_SIZE = 65_536
 
+
+@dataclass(frozen=True)
+class SearchSpace:
+    dropout_min: float
+    dropout_max: float
+    learning_rate_min: float
+    learning_rate_max: float
+    batch_sizes: tuple[int, ...]
+
+
+SEARCH_SPACES: dict[tuple[ModelName, InputMode], SearchSpace] = {
+    ("gcn", "embeddings"): SearchSpace(0.10, 0.50, 0.0002, 0.0015, (16_384, 32_768)),
+    ("gcn", "features"): SearchSpace(0.50, 0.75, 0.0002, 0.0006, (16_384,)),
+    ("gcn", "both"): SearchSpace(0.10, 0.70, 0.0001, 0.0020, (32_768, 65_536)),
+    ("sage", "embeddings"): SearchSpace(
+        0.15, 0.55, 0.0002, 0.0010, (16_384, 32_768)
+    ),
+    ("sage", "features"): SearchSpace(0.50, 0.75, 0.0003, 0.0015, (16_384,)),
+    ("sage", "both"): SearchSpace(
+        0.10, 0.40, 0.0003, 0.0060, (16_384, 32_768, 65_536)
+    ),
+}
+
 TRIAL_FIELDS = (
+    "split",
+    "split_seed",
     "model",
     "input_mode",
     "trial",
@@ -58,9 +81,12 @@ TRIAL_FIELDS = (
     "max_epochs",
     "best_epoch",
     "best_valid_hits20",
+    "best_valid_hits50",
     "checkpoint",
 )
 FINAL_FIELDS = (
+    "split",
+    "split_seed",
     "model",
     "input_mode",
     "trial",
@@ -70,17 +96,25 @@ FINAL_FIELDS = (
     "batch_size",
     "best_epoch",
     "valid_hits20",
+    "valid_hits50",
     "test_hits20",
+    "test_hits50",
     "checkpoint",
 )
 SUMMARY_FIELDS = (
+    "split",
+    "split_seed",
     "model",
     "input_mode",
     "seeds",
     "mean_valid_hits20",
     "std_valid_hits20",
+    "mean_valid_hits50",
+    "std_valid_hits50",
     "mean_test_hits20",
     "std_test_hits20",
+    "mean_test_hits50",
+    "std_test_hits50",
 )
 
 
@@ -95,6 +129,7 @@ class TrialConfig:
 class FitResult:
     best_epoch: int
     best_valid_hits20: float
+    best_valid_hits50: float
     checkpoint: Path
 
 
@@ -143,20 +178,43 @@ def _tee_output(log_path: Path) -> Iterator[None]:
 
 
 def _set_seed(seed: int) -> None:
+    random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
 
-def sample_trial_config(rng: random.Random) -> TrialConfig:
-    """Draw one random configuration from the fixed search space."""
+def _format_elapsed(seconds: float) -> str:
+    return str(timedelta(seconds=round(seconds)))
+
+
+def _truncate_learning_rate(learning_rate: float) -> float:
+    return (
+        math.trunc(learning_rate * 100_000)
+        / 100_000
+    )
+
+
+def sample_trial_config(
+    rng: random.Random,
+    model_name: ModelName,
+    input_mode: InputMode,
+) -> TrialConfig:
+    """Draw from the search space configured for this model/input pair."""
+    search_space = SEARCH_SPACES[(model_name, input_mode)]
     log_learning_rate = rng.uniform(
-        math.log(LEARNING_RATE_MIN), math.log(LEARNING_RATE_MAX)
+        math.log(search_space.learning_rate_min),
+        math.log(search_space.learning_rate_max),
+    )
+    learning_rate = _truncate_learning_rate(math.exp(log_learning_rate))
+    dropout_hundredths = rng.randint(
+        int(round(search_space.dropout_min * 100)),
+        int(round(search_space.dropout_max * 100)),
     )
     return TrialConfig(
-        dropout=rng.uniform(DROPOUT_MIN, DROPOUT_MAX),
-        learning_rate=math.exp(log_learning_rate),
-        batch_size=rng.choice(BATCH_SIZES),
+        dropout=dropout_hundredths / 100,
+        learning_rate=learning_rate,
+        batch_size=rng.choice(search_space.batch_sizes),
     )
 
 
@@ -168,33 +226,21 @@ def _model_features(
 
 
 def sample_training_negatives(
-    train_edge_index: torch.Tensor,
+    known_positive_edge_index: torch.Tensor,
     num_nodes: int,
     count: int,
 ) -> torch.Tensor:
-    """Sample undirected training non-edges, returning [count, 2] pairs."""
-    # Exclude only the training adjacency; held-out labels are not used to train.
-    # PyG returns both directions for undirected samples, so request an even count.
-    requested_count = count + count % 2
-    sampled = negative_sampling(
-        edge_index=train_edge_index,
-        num_nodes=num_nodes,
-        num_neg_samples=requested_count,
-        force_undirected=True,
+    """Sample training non-edges while excluding every known positive pair."""
+    return sample_undirected_negatives(
+        known_positive_edge_index,
+        num_nodes,
+        count,
     )
-    negatives = sampled[:, :count].t().contiguous()
-    if negatives.size(0) != count:
-        raise RuntimeError(
-            f"Requested {count} training negatives but sampled {negatives.size(0)}."
-        )
-    if (negatives[:, 0] == negatives[:, 1]).any().item():
-        raise RuntimeError("Negative sampler returned a self-pair.")
-    return negatives
 
 
 def train_epoch(
     model: GCNModel | SAGEModel,
-    benchmark: OGBDDIData,
+    split: DDISplit,
     train_adj_t: torch.Tensor,
     node_features: torch.Tensor | None,
     batch_size: int,
@@ -205,7 +251,7 @@ def train_epoch(
     """Train one full graph-encoder pass over positive edge batches."""
     model.train()
     edge_loader = DataLoader(
-        benchmark.train_edges,
+        split.train_edges,
         batch_size=batch_size,
         shuffle=True,
         generator=loader_generator,
@@ -215,11 +261,11 @@ def train_epoch(
 
     for positive_batch in edge_loader:
         positive_batch = positive_batch.to(device)
-        # Fresh negatives each batch provide varied examples without sampling
-        # known training positives as false negatives.
+        # Fresh negatives each batch provide variety while excluding positives
+        # held out for validation or testing.
         negative_batch = sample_training_negatives(
-            benchmark.train_edge_index,
-            benchmark.num_nodes,
+            split.known_positive_edge_index,
+            split.num_nodes,
             positive_batch.size(0),
         ).to(device)
         optimizer.zero_grad()
@@ -246,7 +292,18 @@ def train_epoch(
 
 
 @torch.no_grad()
-def evaluate_hits20(
+def _compute_hits_at_k(
+    positive_predictions: torch.Tensor,
+    negative_predictions: torch.Tensor,
+    k: int,
+) -> float:
+    kth_negative_score = torch.topk(negative_predictions, k).values[-1]
+    hits = (positive_predictions > kth_negative_score).sum().item()
+    return hits / positive_predictions.numel()
+
+
+@torch.no_grad()
+def evaluate_hits(
     model: GCNModel | SAGEModel,
     train_adj_t: torch.Tensor,
     positive_edges: torch.Tensor,
@@ -254,8 +311,8 @@ def evaluate_hits20(
     node_features: torch.Tensor | None,
     evaluator: Evaluator,
     device: torch.device,
-) -> float:
-    """Score official positive/negative candidates with the OGB Hits@20 evaluator."""
+) -> tuple[float, float]:
+    """Score candidates using Hits@20 and Hits@50."""
     model.eval()
     node_embeddings = model.encoder(train_adj_t, node_features)
 
@@ -269,20 +326,22 @@ def evaluate_hits20(
 
     positive_predictions = predict(positive_edges)
     negative_predictions = predict(negative_edges)
-    result = evaluator.eval(
-        {
-            "y_pred_pos": positive_predictions,
-            "y_pred_neg": negative_predictions,
-        }
+    predictions = {
+        "y_pred_pos": positive_predictions,
+        "y_pred_neg": negative_predictions,
+    }
+    hits20 = float(evaluator.eval(predictions)["hits@20"])
+    hits50 = _compute_hits_at_k(
+        positive_predictions, negative_predictions, k=50
     )
-    return float(result["hits@20"])
+    return hits20, hits50
 
 
 def fit_trial(
     model_name: Literal["gcn", "sage"],
     input_mode: InputMode,
     config: TrialConfig,
-    benchmark: OGBDDIData,
+    split: DDISplit,
     train_adj_t: torch.Tensor,
     features: torch.Tensor,
     evaluator: Evaluator,
@@ -295,7 +354,7 @@ def fit_trial(
     node_features = _model_features(input_mode, features.to(device))
     model = build_model(
         model_name=model_name,
-        num_nodes=benchmark.num_nodes,
+        num_nodes=split.num_nodes,
         feature_dim=features.size(1),
         input_mode=input_mode,
         dropout=config.dropout,
@@ -305,14 +364,16 @@ def fit_trial(
     loader_generator.manual_seed(seed)
 
     best_valid_hits20 = float("-inf")
+    best_valid_hits50 = 0.0
     best_epoch = 0
     stale_checks = 0
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
 
     for epoch in range(1, MAX_EPOCHS + 1):
+        epoch_started_at = perf_counter()
         mean_loss = train_epoch(
             model,
-            benchmark,
+            split,
             train_adj_t,
             node_features,
             config.batch_size,
@@ -320,26 +381,36 @@ def fit_trial(
             device,
             loader_generator,
         )
-        if epoch != 1 and epoch % VALIDATION_INTERVAL != 0:
+        should_validate = epoch == 1 or epoch % VALIDATION_INTERVAL == 0
+        if not should_validate:
+            print(
+                f"{model_name}/{input_mode} epoch {epoch:03d} "
+                f"loss={mean_loss:.4f} "
+                f"epoch_time={perf_counter() - epoch_started_at:.1f}s",
+                flush=True,
+            )
             continue
 
-        valid_hits20 = evaluate_hits20(
+        valid_hits20, valid_hits50 = evaluate_hits(
             model,
             train_adj_t,
-            benchmark.valid_edges,
-            benchmark.valid_negatives,
+            split.valid_edges,
+            split.valid_negatives,
             node_features,
             evaluator,
             device,
         )
         print(
             f"{model_name}/{input_mode} epoch {epoch:03d} "
-            f"loss={mean_loss:.4f} valid_hits@20={valid_hits20:.4f}",
+            f"loss={mean_loss:.4f} valid_hits@20={valid_hits20:.4f} "
+            f"valid_hits@50={valid_hits50:.4f} "
+            f"epoch_time={perf_counter() - epoch_started_at:.1f}s",
             flush=True,
         )
 
         if valid_hits20 > best_valid_hits20:
             best_valid_hits20 = valid_hits20
+            best_valid_hits50 = valid_hits50
             best_epoch = epoch
             stale_checks = 0
             torch.save(
@@ -351,8 +422,11 @@ def fit_trial(
                     "learning_rate": config.learning_rate,
                     "batch_size": config.batch_size,
                     "seed": seed,
+                    "split": split.split_name,
+                    "split_seed": split.split_seed,
                     "best_epoch": best_epoch,
                     "best_valid_hits20": best_valid_hits20,
+                    "best_valid_hits50": best_valid_hits50,
                 },
                 checkpoint,
             )
@@ -364,10 +438,12 @@ def fit_trial(
 
     if best_epoch == 0:
         raise RuntimeError("Training completed without a validation checkpoint.")
-    return FitResult(best_epoch, best_valid_hits20, checkpoint)
+    return FitResult(
+        best_epoch, best_valid_hits20, best_valid_hits50, checkpoint
+    )
 
 
-def _as_model_name(value: str) -> Literal["gcn", "sage"]:
+def _as_model_name(value: str) -> ModelName:
     if value not in MODEL_NAMES:
         raise ValueError(f"Unknown model name in trial results: {value}.")
     return value
@@ -380,83 +456,107 @@ def _as_input_mode(value: str) -> InputMode:
 
 
 def run_search(
-    benchmark: OGBDDIData,
-    train_adj_t: torch.Tensor,
+    splits: list[DDISplit],
+    train_adj_by_split: dict[str, torch.Tensor],
     features: torch.Tensor,
     evaluator: Evaluator,
     device: torch.device,
     seed: int,
     output_dir: Path,
 ) -> Path:
-    """Run the same five-trial random search for each model/input combination."""
-    rng = random.Random(seed)
+    """Run five trials per model/input pair for each requested split."""
     trial_csv = output_dir / "trials.csv"
     trial_csv.parent.mkdir(parents=True, exist_ok=True)
     with trial_csv.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=TRIAL_FIELDS)
         writer.writeheader()
-        for model_name in MODEL_NAMES:
-            for input_mode in INPUT_MODES:
-                for trial in range(1, TRIALS_PER_SETTING + 1):
-                    config = sample_trial_config(rng)
-                    checkpoint = (
-                        output_dir
-                        / "checkpoints"
-                        / f"{model_name}_{input_mode}_trial{trial:02d}.pt"
-                    )
-                    print(
-                        f"\nTrial {trial}/{TRIALS_PER_SETTING}: "
-                        f"{model_name}/{input_mode} {config}",
-                        flush=True,
-                    )
-                    fit = fit_trial(
-                        model_name=model_name,
-                        input_mode=input_mode,
-                        config=config,
-                        benchmark=benchmark,
-                        train_adj_t=train_adj_t,
-                        features=features,
-                        evaluator=evaluator,
-                        device=device,
-                        seed=seed,
-                        checkpoint=checkpoint,
-                    )
-                    writer.writerow(
-                        {
-                            "model": model_name,
-                            "input_mode": input_mode,
-                            "trial": trial,
-                            "seed": seed,
-                            "dropout": config.dropout,
-                            "learning_rate": config.learning_rate,
-                            "batch_size": config.batch_size,
-                            "embedding_dim": LATENT_DIM,
-                            "max_epochs": MAX_EPOCHS,
-                            "best_epoch": fit.best_epoch,
-                            "best_valid_hits20": fit.best_valid_hits20,
-                            "checkpoint": fit.checkpoint.resolve(),
-                        },
-                    )
-                    file.flush()
+        for split in splits:
+            split_offset = 0 if split.split_name == "benchmark" else 1
+            split_rng = random.Random(seed + split_offset)
+            train_adj_t = train_adj_by_split[split.split_name]
+            for model_name in MODEL_NAMES:
+                for input_mode in INPUT_MODES:
+                    for trial in range(1, TRIALS_PER_SETTING + 1):
+                        config = sample_trial_config(
+                            split_rng, model_name, input_mode
+                        )
+                        checkpoint = (
+                            output_dir
+                            / "checkpoints"
+                            / split.split_name
+                            / f"{model_name}_{input_mode}_trial{trial:02d}.pt"
+                        )
+                        print(
+                            f"\nTrial {trial}/{TRIALS_PER_SETTING}: "
+                            f"{split.split_name}/{model_name}/{input_mode} "
+                            f"dropout={config.dropout:.2f} "
+                            f"learning_rate={config.learning_rate:.5f} "
+                            f"batch_size={config.batch_size}",
+                            flush=True,
+                        )
+                        fit = fit_trial(
+                            model_name=model_name,
+                            input_mode=input_mode,
+                            config=config,
+                            split=split,
+                            train_adj_t=train_adj_t,
+                            features=features,
+                            evaluator=evaluator,
+                            device=device,
+                            seed=seed,
+                            checkpoint=checkpoint,
+                        )
+                        writer.writerow(
+                            {
+                                "split": split.split_name,
+                                "split_seed": split.split_seed,
+                                "model": model_name,
+                                "input_mode": input_mode,
+                                "trial": trial,
+                                "seed": seed,
+                                "dropout": config.dropout,
+                                "learning_rate": f"{config.learning_rate:.5f}",
+                                "batch_size": config.batch_size,
+                                "embedding_dim": LATENT_DIM,
+                                "max_epochs": MAX_EPOCHS,
+                                "best_epoch": fit.best_epoch,
+                                "best_valid_hits20": fit.best_valid_hits20,
+                                "best_valid_hits50": fit.best_valid_hits50,
+                                "checkpoint": fit.checkpoint.resolve(),
+                            },
+                        )
+                        file.flush()
     return trial_csv
 
 
-def _best_trials(trial_csv: Path) -> dict[tuple[str, str], dict[str, str]]:
+def _best_trials(
+    trial_csv: Path,
+    split_names: set[str],
+) -> dict[tuple[str, str, str], dict[str, str]]:
     """Require a complete search before using validation results to choose configs."""
-    best: dict[tuple[str, str], dict[str, str]] = {}
-    trials_by_setting: dict[tuple[str, str], list[dict[str, str]]] = {}
+    best: dict[tuple[str, str, str], dict[str, str]] = {}
+    trials_by_setting: dict[tuple[str, str, str], list[dict[str, str]]] = {}
     with trial_csv.open("r", newline="", encoding="utf-8") as file:
         for row in csv.DictReader(file):
-            key = (row["model"], row["input_mode"])
+            if row["split"] not in split_names:
+                continue
+            key = (row["split"], row["model"], row["input_mode"])
             trials_by_setting.setdefault(key, []).append(row)
             if key not in best or float(row["best_valid_hits20"]) > float(
                 best[key]["best_valid_hits20"]
             ):
                 best[key] = row
-    expected = {(model, mode) for model in MODEL_NAMES for mode in INPUT_MODES}
+    expected = {
+        (split_name, model, mode)
+        for split_name in split_names
+        for model in MODEL_NAMES
+        for mode in INPUT_MODES
+    }
     if set(trials_by_setting) != expected:
         missing = sorted(expected - set(trials_by_setting))
-        raise ValueError(f"Trial results are missing model/input settings: {missing}.")
+        raise ValueError(
+            f"Trial results are missing split/model/input settings: {missing}."
+        )
     expected_trial_ids = list(range(1, TRIALS_PER_SETTING + 1))
     for key, rows in trials_by_setting.items():
         trial_ids = sorted(int(row["trial"]) for row in rows)
@@ -469,107 +569,148 @@ def _best_trials(trial_csv: Path) -> dict[tuple[str, str], dict[str, str]]:
 
 def run_final_evaluation(
     trial_csv: Path,
-    benchmark: OGBDDIData,
-    train_adj_t: torch.Tensor,
+    splits: list[DDISplit],
+    train_adj_by_split: dict[str, torch.Tensor],
     features: torch.Tensor,
     evaluator: Evaluator,
     device: torch.device,
     seeds: list[int],
     output_dir: Path,
 ) -> tuple[Path, Path]:
-    """Retrain each selected config on several seeds, then test once per seed."""
-    selected_trials = _best_trials(trial_csv)
+    """Retrain each split's selected configs, then test once per final seed."""
+    split_names = {split.split_name for split in splits}
+    selected_trials = _best_trials(trial_csv, split_names)
     final_csv = output_dir / "final_results.csv"
     summary_csv = output_dir / "final_summary.csv"
     final_csv.parent.mkdir(parents=True, exist_ok=True)
-    grouped_results: dict[tuple[str, str], list[dict[str, object]]] = {}
+    grouped_results: dict[tuple[str, str, str], list[dict[str, object]]] = {}
 
     with final_csv.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=FINAL_FIELDS)
         writer.writeheader()
-        for _, row in sorted(selected_trials.items()):
-            model_name = _as_model_name(row["model"])
-            input_mode = _as_input_mode(row["input_mode"])
-            config = TrialConfig(
-                dropout=float(row["dropout"]),
-                learning_rate=float(row["learning_rate"]),
-                batch_size=int(row["batch_size"]),
-            )
-            for seed in seeds:
-                checkpoint = (
-                    output_dir
-                    / "final_checkpoints"
-                    / f"{model_name}_{input_mode}_seed{seed}.pt"
-                )
-                fit = fit_trial(
-                    model_name=model_name,
-                    input_mode=input_mode,
-                    config=config,
-                    benchmark=benchmark,
-                    train_adj_t=train_adj_t,
-                    features=features,
-                    evaluator=evaluator,
-                    device=device,
-                    seed=seed,
-                    checkpoint=checkpoint,
-                )
-                model = build_model(
-                    model_name=model_name,
-                    num_nodes=benchmark.num_nodes,
-                    feature_dim=features.size(1),
-                    input_mode=input_mode,
-                    dropout=config.dropout,
-                ).to(device)
-                state = torch.load(fit.checkpoint, map_location=device, weights_only=True)
-                model.load_state_dict(state["model_state_dict"])
-                node_features = _model_features(input_mode, features.to(device))
-                test_hits20 = evaluate_hits20(
-                    model,
-                    train_adj_t,
-                    benchmark.test_edges,
-                    benchmark.test_negatives,
-                    node_features,
-                    evaluator,
-                    device,
-                )
-                result = {
-                    "model": model_name,
-                    "input_mode": input_mode,
-                    "trial": row["trial"],
-                    "seed": seed,
-                    "dropout": config.dropout,
-                    "learning_rate": config.learning_rate,
-                    "batch_size": config.batch_size,
-                    "best_epoch": fit.best_epoch,
-                    "valid_hits20": fit.best_valid_hits20,
-                    "test_hits20": test_hits20,
-                    "checkpoint": fit.checkpoint.resolve(),
-                }
-                writer.writerow(result)
-                file.flush()
-                grouped_results.setdefault((model_name, input_mode), []).append(result)
-                print(
-                    f"Final {model_name}/{input_mode} seed={seed}: "
-                    f"valid_hits@20={fit.best_valid_hits20:.4f} "
-                    f"test_hits@20={test_hits20:.4f}",
-                    flush=True,
-                )
+        for split in splits:
+            train_adj_t = train_adj_by_split[split.split_name]
+            for model_name in MODEL_NAMES:
+                for input_mode in INPUT_MODES:
+                    row = selected_trials[(split.split_name, model_name, input_mode)]
+                    row_split_seed = (
+                        int(row["split_seed"]) if row["split_seed"] else None
+                    )
+                    if row_split_seed != split.split_seed:
+                        raise ValueError(
+                            f"Trial split seed {row_split_seed} does not match "
+                            f"the requested {split.split_name} split seed "
+                            f"{split.split_seed}."
+                        )
+                    config = TrialConfig(
+                        dropout=float(row["dropout"]),
+                        learning_rate=_truncate_learning_rate(
+                            float(row["learning_rate"])
+                        ),
+                        batch_size=int(row["batch_size"]),
+                    )
+                    for seed in seeds:
+                        checkpoint = (
+                            output_dir
+                            / "final_checkpoints"
+                            / split.split_name
+                            / f"{model_name}_{input_mode}_seed{seed}.pt"
+                        )
+                        fit = fit_trial(
+                            model_name=model_name,
+                            input_mode=input_mode,
+                            config=config,
+                            split=split,
+                            train_adj_t=train_adj_t,
+                            features=features,
+                            evaluator=evaluator,
+                            device=device,
+                            seed=seed,
+                            checkpoint=checkpoint,
+                        )
+                        model = build_model(
+                            model_name=model_name,
+                            num_nodes=split.num_nodes,
+                            feature_dim=features.size(1),
+                            input_mode=input_mode,
+                            dropout=config.dropout,
+                        ).to(device)
+                        state = torch.load(
+                            fit.checkpoint, map_location=device, weights_only=True
+                        )
+                        model.load_state_dict(state["model_state_dict"])
+                        node_features = _model_features(
+                            input_mode, features.to(device)
+                        )
+                        test_hits20, test_hits50 = evaluate_hits(
+                            model,
+                            train_adj_t,
+                            split.test_edges,
+                            split.test_negatives,
+                            node_features,
+                            evaluator,
+                            device,
+                        )
+                        result = {
+                            "split": split.split_name,
+                            "split_seed": split.split_seed,
+                            "model": model_name,
+                            "input_mode": input_mode,
+                            "trial": row["trial"],
+                            "seed": seed,
+                            "dropout": config.dropout,
+                            "learning_rate": f"{config.learning_rate:.5f}",
+                            "batch_size": config.batch_size,
+                            "best_epoch": fit.best_epoch,
+                            "valid_hits20": fit.best_valid_hits20,
+                            "valid_hits50": fit.best_valid_hits50,
+                            "test_hits20": test_hits20,
+                            "test_hits50": test_hits50,
+                            "checkpoint": fit.checkpoint.resolve(),
+                        }
+                        writer.writerow(result)
+                        file.flush()
+                        grouped_results.setdefault(
+                            (split.split_name, model_name, input_mode), []
+                        ).append(result)
+                        print(
+                            f"Final {split.split_name}/{model_name}/{input_mode} "
+                            f"seed={seed}: valid_hits@20={fit.best_valid_hits20:.4f} "
+                            f"valid_hits@50={fit.best_valid_hits50:.4f} "
+                            f"test_hits@20={test_hits20:.4f} "
+                            f"test_hits@50={test_hits50:.4f}",
+                            flush=True,
+                        )
 
     with summary_csv.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=SUMMARY_FIELDS)
         writer.writeheader()
-        for (model_name, input_mode), results in sorted(grouped_results.items()):
+        for (split_name, model_name, input_mode), results in sorted(
+            grouped_results.items()
+        ):
             valid_scores = [float(row["valid_hits20"]) for row in results]
+            valid_hits50_scores = [
+                float(row["valid_hits50"]) for row in results
+            ]
             test_scores = [float(row["test_hits20"]) for row in results]
+            test_hits50_scores = [
+                float(row["test_hits50"]) for row in results
+            ]
             writer.writerow(
                 {
+                    "split": split_name,
+                    "split_seed": results[0]["split_seed"],
                     "model": model_name,
                     "input_mode": input_mode,
                     "seeds": ",".join(str(seed) for seed in seeds),
                     "mean_valid_hits20": fmean(valid_scores),
                     "std_valid_hits20": stdev(valid_scores),
+                    "mean_valid_hits50": fmean(valid_hits50_scores),
+                    "std_valid_hits50": stdev(valid_hits50_scores),
                     "mean_test_hits20": fmean(test_scores),
                     "std_test_hits20": stdev(test_scores),
+                    "mean_test_hits50": fmean(test_hits50_scores),
+                    "std_test_hits50": stdev(test_hits50_scores),
                 }
             )
     return final_csv, summary_csv
@@ -577,10 +718,22 @@ def run_final_evaluation(
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Random-search GCN and GraphSAGE models on official ogbl-ddi."
+        description="Search GCN and GraphSAGE models on OGB and random DDI splits."
     )
     parser.add_argument("--phase", choices=("search", "final"), default="search")
+    parser.add_argument(
+        "--split",
+        choices=("both", "benchmark", "random"),
+        default="both",
+        help="Split protocol(s) to search or evaluate.",
+    )
     parser.add_argument("--seed", type=int, default=42, help="Search/training seed.")
+    parser.add_argument(
+        "--random-split-seed",
+        type=int,
+        default=42,
+        help="Seed used to reproduce the notebook-style random split.",
+    )
     parser.add_argument(
         "--final-seeds",
         type=int,
@@ -625,8 +778,14 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     if args.phase == "final" and not 3 <= len(args.final_seeds) <= 5:
         raise SystemExit("--final-seeds must contain 3 to 5 seeds.")
 
-    # Load the split and features once so every trial sees identical candidates.
+    # Load the official split and node features once for both protocols.
     benchmark = load_ogb_ddi(args.dataset_root)
+    splits: list[DDISplit] = []
+    if args.split in ("benchmark", "both"):
+        splits.append(benchmark)
+    if args.split in ("random", "both"):
+        splits.append(make_random_split(benchmark, args.random_split_seed))
+
     features, feature_stats = load_morgan_features(
         args.feature_csv, benchmark.num_nodes
     )
@@ -637,31 +796,38 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
         f"{feature_stats.smiles_invalid} invalid.",
         flush=True,
     )
-    print(
-        f"Official split: {benchmark.train_edges.size(0)} train positives, "
-        f"{benchmark.valid_edges.size(0)} validation positives/"
-        f"{benchmark.valid_negatives.size(0)} negatives, "
-        f"{benchmark.test_edges.size(0)} test positives/"
-        f"{benchmark.test_negatives.size(0)} negatives.",
-        flush=True,
-    )
+    for split in splits:
+        split_seed = (
+            f" seed={split.split_seed}" if split.split_seed is not None else ""
+        )
+        print(
+            f"{split.split_name.title()} split{split_seed}: "
+            f"{split.train_edges.size(0)} train positives, "
+            f"{split.valid_edges.size(0)} validation positives/"
+            f"{split.valid_negatives.size(0)} negatives, "
+            f"{split.test_edges.size(0)} test positives/"
+            f"{split.test_negatives.size(0)} negatives.",
+            flush=True,
+        )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}", flush=True)
-    # Keep one sparse CSR adjacency on the selected device across all trials;
-    # sparse-dense multiplication avoids materializing one vector per edge.
-    train_adj_t = make_sparse_adjacency(
-        benchmark.train_edge_index,
-        benchmark.num_nodes,
-        device,
-    )
+    # Keep one sparse CSR adjacency per protocol on-device across its trials.
+    train_adj_by_split = {
+        split.split_name: make_sparse_adjacency(
+            split.train_edge_index,
+            split.num_nodes,
+            device,
+        )
+        for split in splits
+    }
     evaluator = Evaluator(name="ogbl-ddi")
 
     if args.phase == "search":
-        # Search never reads test scores; the separate final phase does that later.
+        # Search never reads test scores; final evaluation is a separate phase.
         results = run_search(
-            benchmark,
-            train_adj_t,
+            splits,
+            train_adj_by_split,
             features,
             evaluator,
             device,
@@ -674,8 +840,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
             raise RuntimeError("Final evaluation requires a trials CSV.")
         final_results, summary_results = run_final_evaluation(
             args.trials_csv,
-            benchmark,
-            train_adj_t,
+            splits,
+            train_adj_by_split,
             features,
             evaluator,
             device,
@@ -688,9 +854,10 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
 
 def main() -> None:
     args = _parse_args()
+    run_started_at = perf_counter()
     started_at = datetime.now()
     search_run_dir = args.output_dir / started_at.strftime(
-        f"search_seed{args.seed}_%Y%m%d_%H%M%S"
+        f"search_{args.split}_seed{args.seed}_%Y%m%d_%H%M%S"
     )
     if args.log_file is not None:
         log_path = args.log_file
@@ -703,7 +870,13 @@ def main() -> None:
 
     with _tee_output(log_path):
         print(f"Saving terminal output to: {log_path.resolve()}", flush=True)
-        _run(args, search_run_dir)
+        try:
+            _run(args, search_run_dir)
+        finally:
+            print(
+                f"Total run time: {_format_elapsed(perf_counter() - run_started_at)}",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

@@ -16,24 +16,101 @@ or other edge metadata as model features.
 ## Agreed search design
 
 - Use random search.
-- Search all six combinations of model and input setting.
-- Run 5 trials per combination (30 trials total).
+- Search all six combinations of model and input setting on both split
+  protocols, with 5 trials per model/input/split (60 trials total).
 - Keep the learned embedding width at 128 and the maximum training duration at
   100 epochs.
-- Sample dropout uniformly from 0.1 through 0.8.
-- Sample learning rate log-uniformly from `1e-4` through `1e-2`.
-- Choose batch size from 16,384, 32,768, or 65,536.
+- Use the data-informed, per-model/input hyperparameter ranges below; sample
+  learning rates log-uniformly and truncate them to five decimal places.
 - Keep each model's native decoder: dot product for GCN and MLP for GraphSAGE.
   Results compare complete model configurations, not encoder architecture
   alone.
-- Use the official OGB split, training-only message-passing adjacency, OGB
-  validation/test negatives, and Hits@20 as the primary selection metric.
+- Run the official OGB split unchanged, using training-only message-passing
+  adjacency and OGB validation/test negatives. Use Hits@20 for model selection
+  and also report Hits@50.
+- Also run the notebook's seeded `get_random_split` protocol. It deduplicates
+  undirected edges from `data.edge_index` (the OGB graph's training positives)
+  and divides them using the train/validation/test proportions from the OGB
+  split counts, which yields approximately 80/10/10. Generate random-split
+  validation/test negatives from all positives in that source graph and use
+  Hits@20 for model selection; also report Hits@50.
 - Evaluate after epoch 1 and every 5 epochs. Keep the checkpoint with the best
   validation Hits@20 and stop after three consecutive validation checks without
   improvement, subject to the 100-epoch maximum.
 - Do not use test metrics during hyperparameter selection. After configurations
   are frozen, evaluate selected configurations on test for 3-5 seeds and report
-  mean and standard deviation.
+  mean and standard deviation separately for each split protocol.
+
+## Data-informed follow-up search ranges
+
+The first search's `trials.csv` suggests trying narrower, separate ranges for
+each model/input pair in a follow-up search. These are starting ranges based on
+five trials per pair and one seed, not confirmed optima. Sample learning rates
+log-uniformly within the indicated bounds and dropout in 0.01 increments.
+
+| Model/input | Dropout | Learning rate | Batch sizes |
+|---|---:|---:|---:|
+| GCN / embeddings | 0.10-0.50 | 0.0002-0.0015 | 16,384; 32,768 |
+| GCN / features | 0.50-0.75 | 0.0002-0.0006 | 16,384 |
+| GCN / both | 0.10-0.70 | 0.0001-0.0020 | 32,768; 65,536 |
+| GraphSAGE / embeddings | 0.15-0.55 | 0.0002-0.0010 | 16,384; 32,768 |
+| GraphSAGE / features | 0.50-0.75 | 0.0003-0.0015 | 16,384 |
+| GraphSAGE / both | 0.10-0.40 | 0.0003-0.0060 | 16,384; 32,768; 65,536 |
+
+## Split protocols and implementation plan
+
+The random protocol will follow `get_random_split` in `final_project.ipynb`,
+not the separate 80/20 split in `temp.py`. That notebook loads OGB's graph
+`data.edge_index`, which contains the official training positives, removes
+duplicate undirected pairs, and randomizes those pairs with seed 42. It derives
+the random train/validation/test proportions from the official split counts;
+for this dataset the result is approximately 80/10/10 of the OGB training
+graph. It generates validation and test negatives from all positives in that
+source graph. The implementation will seed both Torch and Python's RNG locally
+so the permutation and PyG-sampled negatives are reproducible; it will also
+ensure each negative set has the same number of pairs as its positives. It does
+not repartition OGB's official validation or test positives.
+
+Each split protocol gets a separate model run, not a graph formed by merging
+the two protocols. Both use the same six model/input combinations and features.
+The benchmark protocol keeps OGB's candidate negatives; the random protocol
+keeps the notebook's generated negatives. Report Hits@20 and Hits@50, while
+selecting search checkpoints independently by validation Hits@20.
+
+### Implementation steps
+
+1. Add a shared split-data type for train/validation/test positives and
+   negatives, the training adjacency, all known source positives, split name,
+   and split seed.
+2. Keep the official OGB loader unchanged behind an adapter. Add a deterministic
+   random adapter that mirrors the notebook: deduplicate the OGB graph's
+   undirected training edges, partition by the official split proportions, and
+   generate validation/test negatives from all source positives.
+3. Keep message passing limited to each split's training positives. Ensure
+   training negative sampling excludes all known positives in that split's
+   source graph, so held-out positives are not used as negative labels.
+4. Run 5 trials for each model/input/split combination. Add the split name and
+   split seed to trial rows, logs, and checkpoint paths so results cannot
+   overwrite one another.
+5. Extend final evaluation to select and test the best configuration
+   independently per split. Report Hits@20 and Hits@50 for both protocols,
+   select by Hits@20, and do not use test scores during tuning.
+6. Reuse the existing feature matrix and model input modes as-is. No changes
+   to `features.py` are needed for this extension.
+
+### Additional validation checks
+
+- Confirm the random split reproduces the notebook's partition for the same
+  split seed and has no undirected positive-edge overlap across train,
+  validation, and test.
+- Confirm each protocol's message-passing graph contains training positives
+  only and its negatives contain no known source positive pair or self-pair.
+- Check that both split protocols run all six model/input combinations and
+  five trials per combination, writing distinguishable rows, logs, and
+  checkpoints.
+- Verify validation Hits@20 alone selects checkpoints and triggers early
+  stopping for both protocols, while Hits@50 is also recorded at each
+  validation/test evaluation; neither protocol uses test scores during tuning.
 
 
 ## File Structure
@@ -65,13 +142,16 @@ or other edge metadata as model features.
      feature vector.
    - Tune GraphSAGE dropout in its existing encoder and decoder layers. Add
      dropout after GCN's first convolution so dropout is tunable there too.
-4. **Create `hyperparameter_search.py`.** It should load one fixed official
-   split, run the 30 trial configurations, evaluate validation only, and save
-   the trial settings, seed, best epoch, best validation score, and checkpoint
-   location in a results table.
-5. **Run final evaluations.** Select configurations using validation results,
-   freeze them, then evaluate test once per selected configuration and seed.
-   Report the mean and standard deviation across seeds.
+4. **Create `hyperparameter_search.py`.** It should support `benchmark`,
+   `random`, and `both` split selection. For both protocols, run 5 trials for
+   each of the 6 model/input combinations (60 trials total), evaluate on
+   validation only, and save split name/seed, trial settings, best epoch, best
+   validation score, and checkpoint location. Log elapsed time for every epoch
+   and the total run duration.
+5. **Run final evaluations.** Select configurations independently using each
+   split's validation results, freeze them, then evaluate each split's test
+   set once per selected configuration and seed. Report mean and standard
+   deviation separately by split.
 
 ## Validation checks
 
@@ -84,8 +164,11 @@ or other edge metadata as model features.
 - Verify train, validation, and test positive edge shapes and counts.
 - Confirm neither orientation of a validation or test positive occurs in the
   training message-passing adjacency.
-- Verify training negatives contain no self-pairs or training positives;
-  verify validation/test candidates use OGB-provided negatives.
+- For the random protocol, verify the deduplicated source-edge count and
+  80/10/10 proportions match the notebook function for a fixed seed.
+- Verify training negatives contain no self-pairs or known source positives;
+  verify benchmark validation/test candidates use OGB negatives and random
+  validation/test candidates use generated negatives.
 
 ### Model inputs and outputs
 
@@ -101,13 +184,14 @@ or other edge metadata as model features.
 ### Search and evaluation
 
 - Check sampled hyperparameters stay within the agreed ranges and that the
-  runner schedules 5 trials for each of the 6 model/input combinations.
-- Confirm all trials use the same official split, evaluator, and candidate
-  negatives.
+  runner schedules 5 trials for each model/input combination on each split.
+- Confirm each protocol uses one fixed split and candidate-negative set across
+  its trials, with distinct split names/seeds in outputs and checkpoints.
 - Confirm validation Hits@20 alone selects checkpoints and triggers early
-  stopping; test evaluation must not run during search.
-- Verify the selected configuration is evaluated on test only after tuning is
-  frozen, for each final seed.
+  stopping for both protocols, and Hits@50 is recorded alongside it; test
+  evaluation must not run during search.
+- Verify each selected configuration is evaluated on its corresponding test
+  split only after tuning is frozen, for each final seed.
 - Save enough metadata to reproduce each trial and calculate final
   mean/standard deviation.
 
@@ -118,4 +202,5 @@ or other edge metadata as model features.
 - Changing the official split or evaluator between trials.
 - Tuning embedding width, fingerprint type, or epoch maximum.
 - Using DDI-description text or edge-level metadata as predictive features.
-- using different split methods
+- Adding split protocols beyond the official OGB split and the notebook's
+  seeded random split.

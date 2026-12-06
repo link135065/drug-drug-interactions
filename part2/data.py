@@ -1,22 +1,26 @@
-"""Load and validate the official OGB DDI graph and its fixed evaluation splits."""
+"""Load OGB DDI data and construct validated, reproducible split protocols."""
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from ogb.linkproppred import LinkPropPredDataset
-from torch_geometric.utils import to_undirected
+from torch_geometric.utils import negative_sampling, to_undirected
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+SplitName = Literal["benchmark", "random"]
+
+
 @dataclass(frozen=True)
-class OGBDDIData:
-    """Keep edge pairs for supervision and a directed adjacency for message passing."""
+class DDISplit:
+    """Keep one split protocol's labels and train-only message-passing graph."""
 
     num_nodes: int
     train_edges: torch.Tensor
@@ -25,6 +29,12 @@ class OGBDDIData:
     valid_negatives: torch.Tensor
     test_edges: torch.Tensor
     test_negatives: torch.Tensor
+    known_positive_edge_index: torch.Tensor
+    split_name: SplitName
+    split_seed: int | None
+
+
+OGBDDIData = DDISplit
 
 
 def _edge_pairs(value: Any, name: str) -> torch.Tensor:
@@ -53,6 +63,38 @@ def _require_disjoint(
         raise ValueError(f"{left_name} and {right_name} contain the same undirected edge.")
 
 
+def sample_undirected_negatives(
+    known_positive_edge_index: torch.Tensor,
+    num_nodes: int,
+    count: int,
+) -> torch.Tensor:
+    """Sample exactly ``count`` non-edges, excluding all known positives."""
+    if count < 0:
+        raise ValueError(f"Negative sample count cannot be negative: {count}.")
+    known_positive_edge_index = known_positive_edge_index.cpu()
+    if (
+        known_positive_edge_index.ndim != 2
+        or known_positive_edge_index.size(0) != 2
+    ):
+        raise ValueError("known_positive_edge_index must have shape [2, num_edges].")
+
+    requested_count = count + count % 2
+    sampled = negative_sampling(
+        edge_index=known_positive_edge_index,
+        num_nodes=num_nodes,
+        num_neg_samples=requested_count,
+        force_undirected=True,
+    )
+    negatives = sampled[:, :count].t().contiguous()
+    if negatives.size(0) != count:
+        raise RuntimeError(
+            f"Requested {count} negatives but sampled {negatives.size(0)}."
+        )
+    if count and (negatives[:, 0] == negatives[:, 1]).any().item():
+        raise RuntimeError("Negative sampler returned a self-pair.")
+    return negatives
+
+
 def make_sparse_adjacency(
     edge_index: torch.Tensor,
     num_nodes: int,
@@ -69,7 +111,93 @@ def make_sparse_adjacency(
     return adjacency.to_sparse_csr().to(device)
 
 
-def load_ogb_ddi(dataset_root: str | Path | None = None) -> OGBDDIData:
+def make_random_split(benchmark: DDISplit, seed: int = 42) -> DDISplit:
+    """Reproduce the notebook's seeded random split of OGB training positives."""
+    if benchmark.split_name != "benchmark":
+        raise ValueError("The random split must be built from the official OGB split.")
+
+    # The notebook starts from data.edge_index, which contains both directions
+    # of the official training positives, then canonicalizes and deduplicates.
+    positive_edges = torch.unique(
+        torch.sort(benchmark.train_edge_index.cpu(), dim=0).values.t(),
+        dim=0,
+    )
+    total_official_edges = (
+        benchmark.train_edges.size(0)
+        + benchmark.valid_edges.size(0)
+        + benchmark.test_edges.size(0)
+    )
+    train_ratio = benchmark.train_edges.size(0) / total_official_edges
+    valid_ratio = benchmark.valid_edges.size(0) / total_official_edges
+    train_count = int(train_ratio * positive_edges.size(0))
+    valid_count = int(valid_ratio * positive_edges.size(0))
+    test_count = positive_edges.size(0) - train_count - valid_count
+
+    python_rng_state = random.getstate()
+    try:
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed)
+            random.seed(seed)
+            permutation = torch.randperm(positive_edges.size(0))
+            train_edges = positive_edges[permutation[:train_count]].contiguous()
+            valid_edges = positive_edges[
+                permutation[train_count : train_count + valid_count]
+            ].contiguous()
+            test_edges = positive_edges[
+                permutation[train_count + valid_count :]
+            ].contiguous()
+            valid_negatives = sample_undirected_negatives(
+                benchmark.train_edge_index,
+                benchmark.num_nodes,
+                valid_count,
+            )
+            test_negatives = sample_undirected_negatives(
+                benchmark.train_edge_index,
+                benchmark.num_nodes,
+                test_count,
+            )
+    finally:
+        random.setstate(python_rng_state)
+
+    train_keys = _pair_keys(train_edges, benchmark.num_nodes)
+    valid_keys = _pair_keys(valid_edges, benchmark.num_nodes)
+    test_keys = _pair_keys(test_edges, benchmark.num_nodes)
+    all_known_keys = _pair_keys(
+        benchmark.train_edge_index.t().contiguous(), benchmark.num_nodes
+    )
+    _require_disjoint(train_keys, valid_keys, "random training", "validation")
+    _require_disjoint(train_keys, test_keys, "random training", "test")
+    _require_disjoint(valid_keys, test_keys, "random validation", "test")
+    _require_disjoint(
+        _pair_keys(valid_negatives, benchmark.num_nodes),
+        all_known_keys,
+        "random validation negatives",
+        "known positives",
+    )
+    _require_disjoint(
+        _pair_keys(test_negatives, benchmark.num_nodes),
+        all_known_keys,
+        "random test negatives",
+        "known positives",
+    )
+
+    return DDISplit(
+        num_nodes=benchmark.num_nodes,
+        train_edges=train_edges,
+        train_edge_index=to_undirected(
+            train_edges.t().contiguous(), num_nodes=benchmark.num_nodes
+        ),
+        valid_edges=valid_edges,
+        valid_negatives=valid_negatives,
+        test_edges=test_edges,
+        test_negatives=test_negatives,
+        known_positive_edge_index=benchmark.train_edge_index,
+        split_name="random",
+        split_seed=seed,
+    )
+
+
+def load_ogb_ddi(dataset_root: str | Path | None = None) -> DDISplit:
     """Load OGB's official DDI split and validate its graph/split boundaries."""
     if dataset_root is None:
         dataset_root = PROJECT_ROOT / "dataset"
@@ -146,7 +274,8 @@ def load_ogb_ddi(dataset_root: str | Path | None = None) -> OGBDDIData:
     if not torch.equal(graph_keys, expected_train_keys):
         raise ValueError("OGB message-passing graph does not match the official train split.")
 
-    return OGBDDIData(
+    all_positive_edges = torch.cat((train_edges, valid_edges, test_edges), dim=0)
+    return DDISplit(
         num_nodes=num_nodes,
         train_edges=train_edges,
         # GNN message passing is directed internally, while DDI pairs are undirected.
@@ -155,4 +284,9 @@ def load_ogb_ddi(dataset_root: str | Path | None = None) -> OGBDDIData:
         valid_negatives=valid_negatives,
         test_edges=test_edges,
         test_negatives=test_negatives,
+        known_positive_edge_index=to_undirected(
+            all_positive_edges.t().contiguous(), num_nodes=num_nodes
+        ),
+        split_name="benchmark",
+        split_seed=None,
     )
