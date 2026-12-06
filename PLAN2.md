@@ -9,9 +9,34 @@ Compare the existing GCN and GraphSAGE models with three node-input settings:
 3. Learned embeddings plus node features.
 
 The feature comparison starts with molecular fingerprints derived from the
-available SMILES CSV. Protein-target features can be added later and evaluated
-with the same protocol. Do not use drug identifiers, names, DDI descriptions,
-or other edge metadata as model features.
+available SMILES CSV. Protein-target IDs are included as an add-on to the
+features and combined settings, as described below. Do not use drug names, DDI
+descriptions, or other edge metadata as model features.
+
+### Protein target-ID feature add-on
+
+- Read the `target_proteins` column from `enriched_nodes.csv` and align IDs to
+  OGB node IDs. Empty and literal `missing` values mean that the node has no
+  annotated target; they do not create an ID in the vocabulary.
+- Build a deterministic, sorted protein-ID vocabulary with index 0 reserved
+  for padding. Nodes with multiple IDs keep a padded list of IDs rather than
+  expanding the node-feature matrix or creating a one-hot vector.
+- In the model's `features` and `both` paths, look up each ID in a trainable
+  32-dimensional embedding table and mean-pool each node's target embeddings.
+  Concatenate a target-present flag so an unannotated node remains distinct
+  from a node whose pooled embedding happens to be zero. The result is a
+  fixed-width 33-value add-on for every node, including nodes with no targets.
+- `embeddings` remains unchanged and does not use target annotations. The
+  existing three input settings remain the only settings; targets are not a
+  separate mode. The search still has 60 trials across both split protocols.
+- The target embedding table is trained jointly with the GNN, so target IDs
+  acquire task-specific representations without assuming that their strings
+  have sequence or chemical meaning. Checkpoints retain the vocabulary and
+  embedding dimension needed to interpret their learned rows.
+- This changes the internal projection width for `features` and `both`, not
+  the number of nodes or edge examples. Validate deterministic vocabulary
+  assignment, multiple-ID mean pooling, missing-target handling, fixed output
+  shapes, and gradient flow through the target embedding table.
 
 ## Agreed search design
 
@@ -95,8 +120,9 @@ selecting search checkpoints independently by validation Hits@20.
 5. Extend final evaluation to select and test the best configuration
    independently per split. Report Hits@20 and Hits@50 for both protocols,
    select by Hits@20, and do not use test scores during tuning.
-6. Reuse the existing feature matrix and model input modes as-is. No changes
-   to `features.py` are needed for this extension.
+6. Reuse the existing feature matrix and model input modes. Add target-protein
+   ID parsing and pooling as an augmentation of the `features` and `both`
+   paths; do not introduce a new input mode.
 
 ### Additional validation checks
 
@@ -131,15 +157,14 @@ selecting search checkpoints independently by validation Hits@20.
    - Parse SMILES and generate a fixed Morgan fingerprint representation.
      Add RDKit as a project dependency if it is not already available.
    - Represent missing structures explicitly and record feature coverage.
-   - When protein-target data is available, align it to the same node order and
-     encode targets as a node-by-target multi-hot matrix with missingness
-     tracked separately.
+   - Align target-protein IDs to the same node order and create padded ID lists
+     for the learned embedding and mean-pooling path above.
 3. **Support all input settings in both models.**
-   - Embeddings only: trainable 128-dimensional node embeddings.
-   - Features only: project the feature vector to the model's latent width;
-     do not create a learned node-embedding table.
-   - Embeddings plus features: combine the learned embedding and projected
-     feature vector.
+   - Embeddings only: trainable 128-dimensional drug-node embeddings.
+   - Features only: project Morgan and pooled target-protein features to the
+     model's latent width; do not create a learned drug-node embedding table.
+   - Embeddings plus features: combine the learned drug-node embedding and
+     projected Morgan/target-protein feature vector.
    - Tune GraphSAGE dropout in its existing encoder and decoder layers. Add
      dropout after GCN's first convolution so dropout is tunable there too.
 4. **Create `hyperparameter_search.py`.** It should support `benchmark`,
@@ -174,6 +199,10 @@ selecting search checkpoints independently by validation Hits@20.
 
 - For each model, smoke-test embeddings-only, features-only, and combined
   inputs.
+- Check that target-ID indices align with the OGB node order, padding and
+  missing annotations pool to zero with a presence flag of zero, and multiple
+  target embeddings are mean-pooled with gradients reaching the embedding
+  table.
 - Check that feature-only mode has no learned node-embedding table and that
   combined mode uses both sources.
 - Confirm node-embedding and edge-score shapes are correct and scores/losses
@@ -197,8 +226,8 @@ selecting search checkpoints independently by validation Hits@20.
 
 ## Out of scope for the initial search
 
-- Protein-target feature collection; add it after a source is available and
-  audited.
+- Protein sequence or biochemical representations of target proteins; the
+  current feature uses categorical target IDs only.
 - Changing the official split or evaluator between trials.
 - Tuning embedding width, fingerprint type, or epoch maximum.
 - Using DDI-description text or edge-level metadata as predictive features.

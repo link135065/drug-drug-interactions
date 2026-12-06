@@ -1,4 +1,4 @@
-"""Build numeric molecular features from the node-aligned SMILES CSV."""
+"""Build node-aligned molecular and target-protein features from CSV data."""
 
 from __future__ import annotations
 
@@ -23,6 +23,14 @@ class FeatureStats:
     smiles_available: int
     smiles_missing: int
     smiles_invalid: int
+
+
+@dataclass(frozen=True)
+class TargetProteinStats:
+    num_nodes: int
+    annotated_nodes: int
+    unique_target_proteins: int
+    max_targets_per_node: int
 
 
 def load_morgan_features(
@@ -111,3 +119,99 @@ def load_morgan_features(
         smiles_invalid=smiles_invalid,
     )
     return torch.from_numpy(features), stats
+
+
+def load_target_protein_indices(
+    csv_path: str | Path | None,
+    num_nodes: int,
+) -> tuple[torch.Tensor, dict[str, int], TargetProteinStats]:
+    """Create padded, node-aligned target-protein ID indices.
+
+    Index zero is reserved for padding. Protein IDs are sorted before indexing
+    so repeated runs use the same vocabulary and embedding-table rows.
+    """
+    if csv_path is None:
+        csv_path = PROJECT_ROOT / "enriched_nodes.csv"
+    csv_path = Path(csv_path)
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Target-protein CSV does not exist: {csv_path}")
+
+    targets_by_node: list[set[str]] = [set() for _ in range(num_nodes)]
+    seen = np.zeros(num_nodes, dtype=np.bool_)
+
+    with csv_path.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames is None or "node_id" not in reader.fieldnames:
+            raise ValueError(f"{csv_path} must contain a node_id column.")
+        target_column = next(
+            (
+                column
+                for column in (
+                    "target_proteins",
+                    "target proteins",
+                    "targets",
+                    "target",
+                )
+                if column in reader.fieldnames
+            ),
+            None,
+        )
+        if target_column is None:
+            raise ValueError(
+                f"{csv_path} must contain a target_proteins, targets, or target column."
+            )
+
+        for row_number, row in enumerate(reader, start=2):
+            node_id = int(row["node_id"])
+            if not 0 <= node_id < num_nodes:
+                raise ValueError(
+                    f"Target-protein row {row_number} has node_id {node_id} outside "
+                    f"[0, {num_nodes})."
+                )
+            if seen[node_id]:
+                raise ValueError(
+                    f"Target-protein CSV contains duplicate node_id {node_id}."
+                )
+            seen[node_id] = True
+
+            raw_targets = (row.get(target_column) or "").strip()
+            if not raw_targets or raw_targets.casefold() == "missing":
+                continue
+            targets_by_node[node_id].update(
+                target_id
+                for value in raw_targets.split("|")
+                if (target_id := value.strip())
+                and target_id.casefold() != "missing"
+            )
+
+    missing_rows = np.flatnonzero(~seen)
+    if missing_rows.size:
+        preview = missing_rows[:10].tolist()
+        raise ValueError(
+            f"Target-protein CSV is missing {missing_rows.size} node IDs; "
+            f"first missing: {preview}."
+        )
+
+    unique_target_ids = sorted(
+        {target_id for targets in targets_by_node for target_id in targets}
+    )
+    vocabulary = {
+        target_id: index + 1
+        for index, target_id in enumerate(unique_target_ids)
+    }
+    max_targets_per_node = max(map(len, targets_by_node), default=0)
+    indices = torch.zeros(
+        (num_nodes, max(1, max_targets_per_node)),
+        dtype=torch.long,
+    )
+    for node_id, targets in enumerate(targets_by_node):
+        for column, target_id in enumerate(sorted(targets)):
+            indices[node_id, column] = vocabulary[target_id]
+
+    stats = TargetProteinStats(
+        num_nodes=num_nodes,
+        annotated_nodes=sum(bool(targets) for targets in targets_by_node),
+        unique_target_proteins=len(vocabulary),
+        max_targets_per_node=max_targets_per_node,
+    )
+    return indices, vocabulary, stats

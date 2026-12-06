@@ -30,8 +30,15 @@ from part2.data import (
     make_sparse_adjacency,
     sample_undirected_negatives,
 )
-from part2.features import load_morgan_features
-from part2.models import InputMode, LATENT_DIM, GCNModel, SAGEModel, build_model
+from part2.features import load_morgan_features, load_target_protein_indices
+from part2.models import (
+    InputMode,
+    LATENT_DIM,
+    TARGET_PROTEIN_EMBEDDING_DIM,
+    GCNModel,
+    SAGEModel,
+    build_model,
+)
 
 
 # The Cartesian product of these lists gives the six comparisons in PLAN2.md.
@@ -78,6 +85,8 @@ TRIAL_FIELDS = (
     "learning_rate",
     "batch_size",
     "embedding_dim",
+    "target_vocab_size",
+    "target_embedding_dim",
     "max_epochs",
     "best_epoch",
     "best_valid_hits20",
@@ -94,6 +103,8 @@ FINAL_FIELDS = (
     "dropout",
     "learning_rate",
     "batch_size",
+    "target_vocab_size",
+    "target_embedding_dim",
     "best_epoch",
     "valid_hits20",
     "valid_hits50",
@@ -243,6 +254,7 @@ def train_epoch(
     split: DDISplit,
     train_adj_t: torch.Tensor,
     node_features: torch.Tensor | None,
+    target_protein_indices: torch.Tensor,
     batch_size: int,
     optimizer: torch.optim.Optimizer,
     device: torch.device,
@@ -270,7 +282,9 @@ def train_epoch(
         ).to(device)
         optimizer.zero_grad()
         # Encode all nodes from the fixed train-only graph, then score this batch.
-        node_embeddings = model.encoder(train_adj_t, node_features)
+        node_embeddings = model.encoder(
+            train_adj_t, node_features, target_protein_indices
+        )
         positive_logits = model.decoder(node_embeddings, positive_batch)
         negative_logits = model.decoder(node_embeddings, negative_batch)
         positive_loss = F.binary_cross_entropy_with_logits(
@@ -309,12 +323,15 @@ def evaluate_hits(
     positive_edges: torch.Tensor,
     negative_edges: torch.Tensor,
     node_features: torch.Tensor | None,
+    target_protein_indices: torch.Tensor,
     evaluator: Evaluator,
     device: torch.device,
 ) -> tuple[float, float]:
     """Score candidates using Hits@20 and Hits@50."""
     model.eval()
-    node_embeddings = model.encoder(train_adj_t, node_features)
+    node_embeddings = model.encoder(
+        train_adj_t, node_features, target_protein_indices
+    )
 
     def predict(edge_pairs: torch.Tensor) -> torch.Tensor:
         predictions = []
@@ -344,6 +361,8 @@ def fit_trial(
     split: DDISplit,
     train_adj_t: torch.Tensor,
     features: torch.Tensor,
+    target_protein_indices: torch.Tensor,
+    target_protein_vocab: dict[str, int],
     evaluator: Evaluator,
     device: torch.device,
     seed: int,
@@ -358,6 +377,9 @@ def fit_trial(
         feature_dim=features.size(1),
         input_mode=input_mode,
         dropout=config.dropout,
+        num_target_proteins=(
+            len(target_protein_vocab) if input_mode != "embeddings" else 0
+        ),
     ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate)
     loader_generator = torch.Generator(device="cpu")
@@ -376,6 +398,7 @@ def fit_trial(
             split,
             train_adj_t,
             node_features,
+            target_protein_indices,
             config.batch_size,
             optimizer,
             device,
@@ -397,6 +420,7 @@ def fit_trial(
             split.valid_edges,
             split.valid_negatives,
             node_features,
+            target_protein_indices,
             evaluator,
             device,
         )
@@ -427,6 +451,12 @@ def fit_trial(
                     "best_epoch": best_epoch,
                     "best_valid_hits20": best_valid_hits20,
                     "best_valid_hits50": best_valid_hits50,
+                    "target_protein_vocab": target_protein_vocab,
+                    "target_embedding_dim": (
+                        TARGET_PROTEIN_EMBEDDING_DIM
+                        if input_mode != "embeddings"
+                        else 0
+                    ),
                 },
                 checkpoint,
             )
@@ -459,6 +489,8 @@ def run_search(
     splits: list[DDISplit],
     train_adj_by_split: dict[str, torch.Tensor],
     features: torch.Tensor,
+    target_protein_indices: torch.Tensor,
+    target_protein_vocab: dict[str, int],
     evaluator: Evaluator,
     device: torch.device,
     seed: int,
@@ -501,6 +533,8 @@ def run_search(
                             split=split,
                             train_adj_t=train_adj_t,
                             features=features,
+                            target_protein_indices=target_protein_indices,
+                            target_protein_vocab=target_protein_vocab,
                             evaluator=evaluator,
                             device=device,
                             seed=seed,
@@ -518,6 +552,12 @@ def run_search(
                                 "learning_rate": f"{config.learning_rate:.5f}",
                                 "batch_size": config.batch_size,
                                 "embedding_dim": LATENT_DIM,
+                                "target_vocab_size": len(target_protein_vocab),
+                                "target_embedding_dim": (
+                                    TARGET_PROTEIN_EMBEDDING_DIM
+                                    if input_mode != "embeddings"
+                                    else 0
+                                ),
                                 "max_epochs": MAX_EPOCHS,
                                 "best_epoch": fit.best_epoch,
                                 "best_valid_hits20": fit.best_valid_hits20,
@@ -572,6 +612,8 @@ def run_final_evaluation(
     splits: list[DDISplit],
     train_adj_by_split: dict[str, torch.Tensor],
     features: torch.Tensor,
+    target_protein_indices: torch.Tensor,
+    target_protein_vocab: dict[str, int],
     evaluator: Evaluator,
     device: torch.device,
     seeds: list[int],
@@ -623,6 +665,8 @@ def run_final_evaluation(
                             split=split,
                             train_adj_t=train_adj_t,
                             features=features,
+                            target_protein_indices=target_protein_indices,
+                            target_protein_vocab=target_protein_vocab,
                             evaluator=evaluator,
                             device=device,
                             seed=seed,
@@ -634,6 +678,11 @@ def run_final_evaluation(
                             feature_dim=features.size(1),
                             input_mode=input_mode,
                             dropout=config.dropout,
+                            num_target_proteins=(
+                                len(target_protein_vocab)
+                                if input_mode != "embeddings"
+                                else 0
+                            ),
                         ).to(device)
                         state = torch.load(
                             fit.checkpoint, map_location=device, weights_only=True
@@ -648,6 +697,7 @@ def run_final_evaluation(
                             split.test_edges,
                             split.test_negatives,
                             node_features,
+                            target_protein_indices,
                             evaluator,
                             device,
                         )
@@ -661,6 +711,12 @@ def run_final_evaluation(
                             "dropout": config.dropout,
                             "learning_rate": f"{config.learning_rate:.5f}",
                             "batch_size": config.batch_size,
+                            "target_vocab_size": len(target_protein_vocab),
+                            "target_embedding_dim": (
+                                TARGET_PROTEIN_EMBEDDING_DIM
+                                if input_mode != "embeddings"
+                                else 0
+                            ),
                             "best_epoch": fit.best_epoch,
                             "valid_hits20": fit.best_valid_hits20,
                             "valid_hits50": fit.best_valid_hits50,
@@ -789,11 +845,20 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     features, feature_stats = load_morgan_features(
         args.feature_csv, benchmark.num_nodes
     )
+    target_protein_indices, target_protein_vocab, target_stats = (
+        load_target_protein_indices(args.feature_csv, benchmark.num_nodes)
+    )
     print(
         f"Loaded {benchmark.num_nodes} nodes; Morgan fingerprints: "
         f"{feature_stats.smiles_available} available, "
         f"{feature_stats.smiles_missing} missing, "
         f"{feature_stats.smiles_invalid} invalid.",
+        flush=True,
+    )
+    print(
+        f"Target proteins: {target_stats.annotated_nodes} annotated nodes, "
+        f"{target_stats.unique_target_proteins} unique IDs, "
+        f"up to {target_stats.max_targets_per_node} IDs per node.",
         flush=True,
     )
     for split in splits:
@@ -812,6 +877,7 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}", flush=True)
+    target_protein_indices = target_protein_indices.to(device)
     # Keep one sparse CSR adjacency per protocol on-device across its trials.
     train_adj_by_split = {
         split.split_name: make_sparse_adjacency(
@@ -829,6 +895,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
             splits,
             train_adj_by_split,
             features,
+            target_protein_indices,
+            target_protein_vocab,
             evaluator,
             device,
             args.seed,
@@ -843,6 +911,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
             splits,
             train_adj_by_split,
             features,
+            target_protein_indices,
+            target_protein_vocab,
             evaluator,
             device,
             args.final_seeds,
