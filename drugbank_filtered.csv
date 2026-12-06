@@ -1,4 +1,4 @@
-drugbank_id,name,targets,transporters
+drugbank_id,name,target,transporter
 DB00001,Lepirudin,,
 ,,,
 ,,BE0000048,
