@@ -1,0 +1,380 @@
+Saving terminal output to: /home/bradenatolman/Documents/bat_College/5640/drug-drug-interactions/part2/runs/search_seed42_20261205_105558/run.log
+[10:55:59] WARNING: not removing hydrogen atom without neighbors
+[10:55:59] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+[10:56:00] WARNING: not removing hydrogen atom without neighbors
+Loaded 4267 nodes; Morgan fingerprints: 3507 available, 760 missing, 0 invalid.
+Official split: 1067911 train positives, 133489 validation positives/101882 negatives, 133489 test positives/95599 negatives.
+Device: cuda
+/home/bradenatolman/Documents/bat_College/5640/drug-drug-interactions/part2/data.py:64: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  adjacency = torch.sparse_coo_tensor(
+/home/bradenatolman/Documents/bat_College/5640/drug-drug-interactions/part2/data.py:69: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  return adjacency.to_sparse_csr().to(device)
+
+Trial 1/5: gcn/embeddings TrialConfig(dropout=0.11750752865586686, learning_rate=0.0019004375238737149, batch_size=32768)
+gcn/embeddings epoch 001 loss=1.1572 valid_hits@20=0.0360
+gcn/embeddings epoch 005 loss=0.8805 valid_hits@20=0.1857
+gcn/embeddings epoch 010 loss=0.8280 valid_hits@20=0.2042
+gcn/embeddings epoch 015 loss=0.7962 valid_hits@20=0.1697
+gcn/embeddings epoch 020 loss=0.7854 valid_hits@20=0.1782
+gcn/embeddings epoch 025 loss=0.7843 valid_hits@20=0.1756
+
+Trial 2/5: gcn/embeddings TrialConfig(dropout=0.19767654996760076, learning_rate=0.00030887567507992714, batch_size=16384)
+gcn/embeddings epoch 001 loss=1.2379 valid_hits@20=0.0001
+gcn/embeddings epoch 005 loss=0.9203 valid_hits@20=0.1869
+gcn/embeddings epoch 010 loss=0.8839 valid_hits@20=0.2001
+gcn/embeddings epoch 015 loss=0.8529 valid_hits@20=0.2454
+gcn/embeddings epoch 020 loss=0.8419 valid_hits@20=0.1897
+gcn/embeddings epoch 025 loss=0.8125 valid_hits@20=0.1943
+gcn/embeddings epoch 030 loss=0.8004 valid_hits@20=0.1589
+
+Trial 3/5: gcn/embeddings TrialConfig(dropout=0.7245256973933918, learning_rate=0.0022563110735889123, batch_size=16384)
+gcn/embeddings epoch 001 loss=1.0726 valid_hits@20=0.1876
+gcn/embeddings epoch 005 loss=0.8541 valid_hits@20=0.2060
+gcn/embeddings epoch 010 loss=0.8020 valid_hits@20=0.1610
+gcn/embeddings epoch 015 loss=0.7879 valid_hits@20=0.1750
+gcn/embeddings epoch 020 loss=0.7768 valid_hits@20=0.2012
+
+Trial 4/5: gcn/embeddings TrialConfig(dropout=0.12224787563724852, learning_rate=0.0015169980582701867, batch_size=16384)
+gcn/embeddings epoch 001 loss=1.0988 valid_hits@20=0.0765
+gcn/embeddings epoch 005 loss=0.8484 valid_hits@20=0.2206
+gcn/embeddings epoch 010 loss=0.7941 valid_hits@20=0.1609
+gcn/embeddings epoch 015 loss=0.7859 valid_hits@20=0.1762
+gcn/embeddings epoch 020 loss=0.7824 valid_hits@20=0.1806
+
+Trial 5/5: gcn/embeddings TrialConfig(dropout=0.4537487016723537, learning_rate=0.0002737007261357747, batch_size=16384)
+gcn/embeddings epoch 001 loss=1.2518 valid_hits@20=0.0033
+gcn/embeddings epoch 005 loss=0.9449 valid_hits@20=0.2219
+gcn/embeddings epoch 010 loss=0.8890 valid_hits@20=0.2067
+gcn/embeddings epoch 015 loss=0.8761 valid_hits@20=0.1936
+gcn/embeddings epoch 020 loss=0.8509 valid_hits@20=0.2166
+
+Trial 1/5: gcn/features TrialConfig(dropout=0.6012137290456825, learning_rate=0.0013258369731779728, batch_size=65536)
+gcn/features epoch 001 loss=1.2581 valid_hits@20=0.0369
+gcn/features epoch 005 loss=0.9977 valid_hits@20=0.2091
+gcn/features epoch 010 loss=0.9148 valid_hits@20=0.1094
+gcn/features epoch 015 loss=0.8872 valid_hits@20=0.2038
+gcn/features epoch 020 loss=0.8699 valid_hits@20=0.1550
+
+Trial 2/5: gcn/features TrialConfig(dropout=0.2543084354284877, learning_rate=0.0012299372681604007, batch_size=65536)
+gcn/features epoch 001 loss=1.2545 valid_hits@20=0.0416
+gcn/features epoch 005 loss=0.9905 valid_hits@20=0.2094
+gcn/features epoch 010 loss=0.9021 valid_hits@20=0.1629
+gcn/features epoch 015 loss=0.8804 valid_hits@20=0.1930
+gcn/features epoch 020 loss=0.8590 valid_hits@20=0.2223
+gcn/features epoch 025 loss=0.8540 valid_hits@20=0.1859
+gcn/features epoch 030 loss=0.8478 valid_hits@20=0.2315
+gcn/features epoch 035 loss=0.8333 valid_hits@20=0.1726
+gcn/features epoch 040 loss=0.8190 valid_hits@20=0.1482
+gcn/features epoch 045 loss=0.8141 valid_hits@20=0.1627
+
+Trial 3/5: gcn/features TrialConfig(dropout=0.7085102245550539, learning_rate=0.00036006542157995174, batch_size=16384)
+gcn/features epoch 001 loss=1.2060 valid_hits@20=0.0249
+gcn/features epoch 005 loss=0.9435 valid_hits@20=0.2367
+gcn/features epoch 010 loss=0.8869 valid_hits@20=0.2292
+gcn/features epoch 015 loss=0.8629 valid_hits@20=0.1818
+gcn/features epoch 020 loss=0.8536 valid_hits@20=0.1811
+
+Trial 4/5: gcn/features TrialConfig(dropout=0.3381753615625943, learning_rate=0.002490455522404002, batch_size=16384)
+gcn/features epoch 001 loss=1.1763 valid_hits@20=0.0474
+gcn/features epoch 005 loss=0.8813 valid_hits@20=0.1262
+gcn/features epoch 010 loss=0.8432 valid_hits@20=0.1354
+gcn/features epoch 015 loss=0.8060 valid_hits@20=0.0974
+gcn/features epoch 020 loss=0.7939 valid_hits@20=0.0779
+gcn/features epoch 025 loss=0.7795 valid_hits@20=0.1516
+gcn/features epoch 030 loss=0.7731 valid_hits@20=0.1335
+gcn/features epoch 035 loss=0.7589 valid_hits@20=0.1687
+gcn/features epoch 040 loss=0.7526 valid_hits@20=0.0967
+gcn/features epoch 045 loss=0.7491 valid_hits@20=0.1266
+gcn/features epoch 050 loss=0.7467 valid_hits@20=0.1578
+
+Trial 5/5: gcn/features TrialConfig(dropout=0.6344458903045668, learning_rate=0.0002695426688737328, batch_size=16384)
+gcn/features epoch 001 loss=1.2240 valid_hits@20=0.0852
+gcn/features epoch 005 loss=0.9627 valid_hits@20=0.2127
+gcn/features epoch 010 loss=0.8928 valid_hits@20=0.2377
+gcn/features epoch 015 loss=0.8793 valid_hits@20=0.1889
+gcn/features epoch 020 loss=0.8581 valid_hits@20=0.1740
+gcn/features epoch 025 loss=0.8505 valid_hits@20=0.2070
+
+Trial 1/5: gcn/both TrialConfig(dropout=0.16770146378342482, learning_rate=0.00015328218648951564, batch_size=32768)
+gcn/both epoch 001 loss=1.2726 valid_hits@20=0.0204
+gcn/both epoch 005 loss=1.0633 valid_hits@20=0.0423
+gcn/both epoch 010 loss=0.9604 valid_hits@20=0.1943
+gcn/both epoch 015 loss=0.9024 valid_hits@20=0.2178
+gcn/both epoch 020 loss=0.8908 valid_hits@20=0.2222
+gcn/both epoch 025 loss=0.8733 valid_hits@20=0.2071
+gcn/both epoch 030 loss=0.8567 valid_hits@20=0.2105
+gcn/both epoch 035 loss=0.8491 valid_hits@20=0.2280
+gcn/both epoch 040 loss=0.8475 valid_hits@20=0.2201
+gcn/both epoch 045 loss=0.8438 valid_hits@20=0.2022
+gcn/both epoch 050 loss=0.8305 valid_hits@20=0.1920
+
+Trial 2/5: gcn/both TrialConfig(dropout=0.6649897912920661, learning_rate=0.0016123230498862893, batch_size=65536)
+gcn/both epoch 001 loss=1.2604 valid_hits@20=0.0365
+gcn/both epoch 005 loss=0.9581 valid_hits@20=0.1926
+gcn/both epoch 010 loss=0.8876 valid_hits@20=0.1667
+gcn/both epoch 015 loss=0.8613 valid_hits@20=0.1839
+gcn/both epoch 020 loss=0.8421 valid_hits@20=0.2196
+gcn/both epoch 025 loss=0.8283 valid_hits@20=0.1968
+gcn/both epoch 030 loss=0.8124 valid_hits@20=0.1791
+gcn/both epoch 035 loss=0.7995 valid_hits@20=0.1637
+
+Trial 3/5: gcn/both TrialConfig(dropout=0.18737831399724658, learning_rate=0.00082956373701765, batch_size=32768)
+gcn/both epoch 001 loss=1.2203 valid_hits@20=0.0213
+gcn/both epoch 005 loss=0.9245 valid_hits@20=0.1733
+gcn/both epoch 010 loss=0.8573 valid_hits@20=0.2394
+gcn/both epoch 015 loss=0.8281 valid_hits@20=0.1701
+gcn/both epoch 020 loss=0.8129 valid_hits@20=0.2031
+gcn/both epoch 025 loss=0.7956 valid_hits@20=0.1927
+
+Trial 4/5: gcn/both TrialConfig(dropout=0.3052247969849651, learning_rate=0.00014374753171172015, batch_size=65536)
+gcn/both epoch 001 loss=1.2928 valid_hits@20=0.0161
+gcn/both epoch 005 loss=1.1261 valid_hits@20=0.0001
+gcn/both epoch 010 loss=1.0555 valid_hits@20=0.0476
+gcn/both epoch 015 loss=0.9848 valid_hits@20=0.2306
+gcn/both epoch 020 loss=0.9584 valid_hits@20=0.1784
+gcn/both epoch 025 loss=0.9160 valid_hits@20=0.2363
+gcn/both epoch 030 loss=0.9020 valid_hits@20=0.2356
+gcn/both epoch 035 loss=0.8958 valid_hits@20=0.2335
+gcn/both epoch 040 loss=0.8930 valid_hits@20=0.2182
+
+Trial 5/5: gcn/both TrialConfig(dropout=0.7031948302175441, learning_rate=0.0017259948865207644, batch_size=65536)
+gcn/both epoch 001 loss=1.2711 valid_hits@20=0.0328
+gcn/both epoch 005 loss=0.9685 valid_hits@20=0.1677
+gcn/both epoch 010 loss=0.8858 valid_hits@20=0.2314
+gcn/both epoch 015 loss=0.8612 valid_hits@20=0.1740
+gcn/both epoch 020 loss=0.8493 valid_hits@20=0.2310
+gcn/both epoch 025 loss=0.8294 valid_hits@20=0.1934
+
+Trial 1/5: sage/embeddings TrialConfig(dropout=0.14868860417661867, learning_rate=0.0002424248750913103, batch_size=65536)
+sage/embeddings epoch 001 loss=1.3771 valid_hits@20=0.0001
+sage/embeddings epoch 005 loss=0.8874 valid_hits@20=0.0625
+sage/embeddings epoch 010 loss=0.5377 valid_hits@20=0.1974
+sage/embeddings epoch 015 loss=0.4201 valid_hits@20=0.2614
+sage/embeddings epoch 020 loss=0.3769 valid_hits@20=0.2440
+sage/embeddings epoch 025 loss=0.3442 valid_hits@20=0.2563
+sage/embeddings epoch 030 loss=0.3139 valid_hits@20=0.3215
+sage/embeddings epoch 035 loss=0.2884 valid_hits@20=0.3580
+sage/embeddings epoch 040 loss=0.2723 valid_hits@20=0.3702
+sage/embeddings epoch 045 loss=0.2587 valid_hits@20=0.3874
+sage/embeddings epoch 050 loss=0.2491 valid_hits@20=0.3923
+sage/embeddings epoch 055 loss=0.2386 valid_hits@20=0.4285
+sage/embeddings epoch 060 loss=0.2320 valid_hits@20=0.4492
+sage/embeddings epoch 065 loss=0.2227 valid_hits@20=0.4486
+sage/embeddings epoch 070 loss=0.2191 valid_hits@20=0.4799
+sage/embeddings epoch 075 loss=0.2144 valid_hits@20=0.4611
+sage/embeddings epoch 080 loss=0.2076 valid_hits@20=0.4847
+sage/embeddings epoch 085 loss=0.2051 valid_hits@20=0.5120
+sage/embeddings epoch 090 loss=0.2015 valid_hits@20=0.5407
+sage/embeddings epoch 095 loss=0.1986 valid_hits@20=0.5415
+sage/embeddings epoch 100 loss=0.1951 valid_hits@20=0.5227
+
+Trial 2/5: sage/embeddings TrialConfig(dropout=0.30257157452147504, learning_rate=0.0002856252195909329, batch_size=16384)
+sage/embeddings epoch 001 loss=1.2752 valid_hits@20=0.0273
+sage/embeddings epoch 005 loss=0.4920 valid_hits@20=0.2271
+sage/embeddings epoch 010 loss=0.3570 valid_hits@20=0.2845
+sage/embeddings epoch 015 loss=0.2935 valid_hits@20=0.3619
+sage/embeddings epoch 020 loss=0.2624 valid_hits@20=0.4072
+sage/embeddings epoch 025 loss=0.2427 valid_hits@20=0.4840
+sage/embeddings epoch 030 loss=0.2271 valid_hits@20=0.4360
+sage/embeddings epoch 035 loss=0.2178 valid_hits@20=0.5070
+sage/embeddings epoch 040 loss=0.2076 valid_hits@20=0.5429
+sage/embeddings epoch 045 loss=0.2019 valid_hits@20=0.5520
+sage/embeddings epoch 050 loss=0.1979 valid_hits@20=0.5720
+sage/embeddings epoch 055 loss=0.1922 valid_hits@20=0.5734
+sage/embeddings epoch 060 loss=0.1873 valid_hits@20=0.5572
+sage/embeddings epoch 065 loss=0.1846 valid_hits@20=0.5867
+sage/embeddings epoch 070 loss=0.1814 valid_hits@20=0.5729
+sage/embeddings epoch 075 loss=0.1782 valid_hits@20=0.6017
+sage/embeddings epoch 080 loss=0.1778 valid_hits@20=0.6029
+sage/embeddings epoch 085 loss=0.1741 valid_hits@20=0.6011
+sage/embeddings epoch 090 loss=0.1727 valid_hits@20=0.5958
+sage/embeddings epoch 095 loss=0.1722 valid_hits@20=0.5763
+
+Trial 3/5: sage/embeddings TrialConfig(dropout=0.7065385667286888, learning_rate=0.0051361233116248295, batch_size=32768)
+sage/embeddings epoch 001 loss=0.9990 valid_hits@20=0.1212
+sage/embeddings epoch 005 loss=0.4463 valid_hits@20=0.2141
+sage/embeddings epoch 010 loss=0.3504 valid_hits@20=0.3370
+sage/embeddings epoch 015 loss=0.3089 valid_hits@20=0.3742
+sage/embeddings epoch 020 loss=0.2853 valid_hits@20=0.3995
+sage/embeddings epoch 025 loss=0.2675 valid_hits@20=0.4822
+sage/embeddings epoch 030 loss=0.2560 valid_hits@20=0.4617
+sage/embeddings epoch 035 loss=0.2513 valid_hits@20=0.4984
+sage/embeddings epoch 040 loss=0.2434 valid_hits@20=0.5249
+sage/embeddings epoch 045 loss=0.2387 valid_hits@20=0.5092
+sage/embeddings epoch 050 loss=0.2337 valid_hits@20=0.5540
+sage/embeddings epoch 055 loss=0.2302 valid_hits@20=0.5512
+sage/embeddings epoch 060 loss=0.2283 valid_hits@20=0.5544
+sage/embeddings epoch 065 loss=0.2265 valid_hits@20=0.5485
+sage/embeddings epoch 070 loss=0.2244 valid_hits@20=0.5352
+sage/embeddings epoch 075 loss=0.2222 valid_hits@20=0.5634
+sage/embeddings epoch 080 loss=0.2215 valid_hits@20=0.5670
+sage/embeddings epoch 085 loss=0.2219 valid_hits@20=0.5740
+sage/embeddings epoch 090 loss=0.2177 valid_hits@20=0.5715
+sage/embeddings epoch 095 loss=0.2171 valid_hits@20=0.5708
+sage/embeddings epoch 100 loss=0.2160 valid_hits@20=0.5647
+
+Trial 4/5: sage/embeddings TrialConfig(dropout=0.5449791109850802, learning_rate=0.00035970560590372404, batch_size=32768)
+sage/embeddings epoch 001 loss=1.3698 valid_hits@20=0.0000
+sage/embeddings epoch 005 loss=0.7317 valid_hits@20=0.0813
+sage/embeddings epoch 010 loss=0.5191 valid_hits@20=0.2209
+sage/embeddings epoch 015 loss=0.4183 valid_hits@20=0.2521
+sage/embeddings epoch 020 loss=0.3664 valid_hits@20=0.2770
+sage/embeddings epoch 025 loss=0.3334 valid_hits@20=0.3195
+sage/embeddings epoch 030 loss=0.3086 valid_hits@20=0.3253
+sage/embeddings epoch 035 loss=0.2911 valid_hits@20=0.4093
+sage/embeddings epoch 040 loss=0.2743 valid_hits@20=0.4381
+sage/embeddings epoch 045 loss=0.2628 valid_hits@20=0.4647
+sage/embeddings epoch 050 loss=0.2525 valid_hits@20=0.5082
+sage/embeddings epoch 055 loss=0.2446 valid_hits@20=0.5082
+sage/embeddings epoch 060 loss=0.2360 valid_hits@20=0.5369
+sage/embeddings epoch 065 loss=0.2299 valid_hits@20=0.5394
+sage/embeddings epoch 070 loss=0.2262 valid_hits@20=0.5767
+sage/embeddings epoch 075 loss=0.2214 valid_hits@20=0.5797
+sage/embeddings epoch 080 loss=0.2159 valid_hits@20=0.5590
+sage/embeddings epoch 085 loss=0.2147 valid_hits@20=0.5733
+sage/embeddings epoch 090 loss=0.2107 valid_hits@20=0.5493
+
+Trial 5/5: sage/embeddings TrialConfig(dropout=0.3486894901592651, learning_rate=0.0002114989396164808, batch_size=65536)
+sage/embeddings epoch 001 loss=1.3883 valid_hits@20=0.0000
+sage/embeddings epoch 005 loss=0.9880 valid_hits@20=0.0525
+sage/embeddings epoch 010 loss=0.7053 valid_hits@20=0.1439
+sage/embeddings epoch 015 loss=0.5563 valid_hits@20=0.2431
+sage/embeddings epoch 020 loss=0.4782 valid_hits@20=0.2418
+sage/embeddings epoch 025 loss=0.4221 valid_hits@20=0.2299
+sage/embeddings epoch 030 loss=0.3882 valid_hits@20=0.2400
+
+Trial 1/5: sage/features TrialConfig(dropout=0.7556582113987458, learning_rate=0.00034194451682941114, batch_size=65536)
+sage/features epoch 001 loss=1.3994 valid_hits@20=0.0226
+sage/features epoch 005 loss=1.0015 valid_hits@20=0.0469
+sage/features epoch 010 loss=0.6920 valid_hits@20=0.0704
+sage/features epoch 015 loss=0.5922 valid_hits@20=0.1874
+sage/features epoch 020 loss=0.5312 valid_hits@20=0.1539
+sage/features epoch 025 loss=0.4886 valid_hits@20=0.1894
+sage/features epoch 030 loss=0.4613 valid_hits@20=0.1812
+sage/features epoch 035 loss=0.4370 valid_hits@20=0.1812
+sage/features epoch 040 loss=0.4216 valid_hits@20=0.2239
+sage/features epoch 045 loss=0.4033 valid_hits@20=0.2045
+sage/features epoch 050 loss=0.3894 valid_hits@20=0.2214
+sage/features epoch 055 loss=0.3742 valid_hits@20=0.1865
+
+Trial 2/5: sage/features TrialConfig(dropout=0.5444848017379422, learning_rate=0.00013893287381666478, batch_size=65536)
+sage/features epoch 001 loss=1.3850 valid_hits@20=0.0226
+sage/features epoch 005 loss=1.0977 valid_hits@20=0.0441
+sage/features epoch 010 loss=0.7721 valid_hits@20=0.0851
+sage/features epoch 015 loss=0.6197 valid_hits@20=0.1314
+sage/features epoch 020 loss=0.5505 valid_hits@20=0.1842
+sage/features epoch 025 loss=0.5087 valid_hits@20=0.2020
+sage/features epoch 030 loss=0.4843 valid_hits@20=0.2583
+sage/features epoch 035 loss=0.4589 valid_hits@20=0.2676
+sage/features epoch 040 loss=0.4407 valid_hits@20=0.2695
+sage/features epoch 045 loss=0.4213 valid_hits@20=0.2383
+sage/features epoch 050 loss=0.4056 valid_hits@20=0.1606
+sage/features epoch 055 loss=0.3904 valid_hits@20=0.2172
+
+Trial 3/5: sage/features TrialConfig(dropout=0.21438174563334988, learning_rate=0.00287245739537037, batch_size=32768)
+sage/features epoch 001 loss=0.8183 valid_hits@20=0.0864
+sage/features epoch 005 loss=0.3060 valid_hits@20=0.2750
+sage/features epoch 010 loss=0.2415 valid_hits@20=0.2319
+sage/features epoch 015 loss=0.2158 valid_hits@20=0.2114
+sage/features epoch 020 loss=0.2021 valid_hits@20=0.2518
+
+Trial 4/5: sage/features TrialConfig(dropout=0.7477738257348525, learning_rate=0.000346653551197445, batch_size=65536)
+sage/features epoch 001 loss=1.3954 valid_hits@20=0.0226
+sage/features epoch 005 loss=0.9887 valid_hits@20=0.0478
+sage/features epoch 010 loss=0.6860 valid_hits@20=0.1033
+sage/features epoch 015 loss=0.5791 valid_hits@20=0.1993
+sage/features epoch 020 loss=0.5189 valid_hits@20=0.2093
+sage/features epoch 025 loss=0.4800 valid_hits@20=0.2855
+sage/features epoch 030 loss=0.4517 valid_hits@20=0.1319
+sage/features epoch 035 loss=0.4279 valid_hits@20=0.1503
+sage/features epoch 040 loss=0.4069 valid_hits@20=0.1459
+
+Trial 5/5: sage/features TrialConfig(dropout=0.5792299756929122, learning_rate=0.001299868703592856, batch_size=16384)
+sage/features epoch 001 loss=0.9270 valid_hits@20=0.0672
+sage/features epoch 005 loss=0.3775 valid_hits@20=0.1522
+sage/features epoch 010 loss=0.3020 valid_hits@20=0.3012
+sage/features epoch 015 loss=0.2708 valid_hits@20=0.3321
+sage/features epoch 020 loss=0.2560 valid_hits@20=0.4123
+sage/features epoch 025 loss=0.2412 valid_hits@20=0.4659
+sage/features epoch 030 loss=0.2336 valid_hits@20=0.2781
+sage/features epoch 035 loss=0.2269 valid_hits@20=0.4191
+sage/features epoch 040 loss=0.2218 valid_hits@20=0.4483
+
+Trial 1/5: sage/both TrialConfig(dropout=0.12247017073282644, learning_rate=0.0002871416184564489, batch_size=32768)
+sage/both epoch 001 loss=1.1980 valid_hits@20=0.0372
+sage/both epoch 005 loss=0.4524 valid_hits@20=0.1899
+sage/both epoch 010 loss=0.3200 valid_hits@20=0.2041
+sage/both epoch 015 loss=0.2732 valid_hits@20=0.3516
+sage/both epoch 020 loss=0.2486 valid_hits@20=0.4235
+sage/both epoch 025 loss=0.2321 valid_hits@20=0.4276
+sage/both epoch 030 loss=0.2201 valid_hits@20=0.3971
+sage/both epoch 035 loss=0.2113 valid_hits@20=0.4350
+sage/both epoch 040 loss=0.2044 valid_hits@20=0.4379
+sage/both epoch 045 loss=0.1980 valid_hits@20=0.4034
+sage/both epoch 050 loss=0.1944 valid_hits@20=0.4958
+sage/both epoch 055 loss=0.1919 valid_hits@20=0.4881
+sage/both epoch 060 loss=0.1861 valid_hits@20=0.4908
+sage/both epoch 065 loss=0.1829 valid_hits@20=0.4568
+
+Trial 2/5: sage/both TrialConfig(dropout=0.14633202364808306, learning_rate=0.0006343509199762551, batch_size=65536)
+sage/both epoch 001 loss=1.1999 valid_hits@20=0.0256
+sage/both epoch 005 loss=0.4726 valid_hits@20=0.2253
+sage/both epoch 010 loss=0.3321 valid_hits@20=0.2375
+sage/both epoch 015 loss=0.2799 valid_hits@20=0.2767
+sage/both epoch 020 loss=0.2511 valid_hits@20=0.2533
+sage/both epoch 025 loss=0.2338 valid_hits@20=0.3900
+sage/both epoch 030 loss=0.2216 valid_hits@20=0.3298
+sage/both epoch 035 loss=0.2125 valid_hits@20=0.3794
+sage/both epoch 040 loss=0.2047 valid_hits@20=0.3815
+
+Trial 3/5: sage/both TrialConfig(dropout=0.3202745165589346, learning_rate=0.005658942132735028, batch_size=65536)
+sage/both epoch 001 loss=0.9284 valid_hits@20=0.0070
+sage/both epoch 005 loss=0.3804 valid_hits@20=0.1972
+sage/both epoch 010 loss=0.2863 valid_hits@20=0.2839
+sage/both epoch 015 loss=0.2475 valid_hits@20=0.3754
+sage/both epoch 020 loss=0.2291 valid_hits@20=0.3785
+sage/both epoch 025 loss=0.2151 valid_hits@20=0.4850
+sage/both epoch 030 loss=0.2069 valid_hits@20=0.3172
+sage/both epoch 035 loss=0.1978 valid_hits@20=0.4938
+sage/both epoch 040 loss=0.1943 valid_hits@20=0.4942
+sage/both epoch 045 loss=0.1891 valid_hits@20=0.5228
+sage/both epoch 050 loss=0.1864 valid_hits@20=0.5675
+sage/both epoch 055 loss=0.1837 valid_hits@20=0.4981
+sage/both epoch 060 loss=0.1805 valid_hits@20=0.5533
+sage/both epoch 065 loss=0.1796 valid_hits@20=0.4628
+
+Trial 4/5: sage/both TrialConfig(dropout=0.7192782077206917, learning_rate=0.0009964660781851223, batch_size=65536)
+sage/both epoch 001 loss=1.2950 valid_hits@20=0.0279
+sage/both epoch 005 loss=0.6848 valid_hits@20=0.0437
+sage/both epoch 010 loss=0.5076 valid_hits@20=0.1517
+sage/both epoch 015 loss=0.4497 valid_hits@20=0.2529
+sage/both epoch 020 loss=0.4185 valid_hits@20=0.1460
+sage/both epoch 025 loss=0.3908 valid_hits@20=0.2731
+sage/both epoch 030 loss=0.3663 valid_hits@20=0.2687
+sage/both epoch 035 loss=0.3481 valid_hits@20=0.2575
+sage/both epoch 040 loss=0.3321 valid_hits@20=0.2718
+
+Trial 5/5: sage/both TrialConfig(dropout=0.28541611654863674, learning_rate=0.0008273774977412512, batch_size=16384)
+sage/both epoch 001 loss=0.8641 valid_hits@20=0.1414
+sage/both epoch 005 loss=0.3223 valid_hits@20=0.1850
+sage/both epoch 010 loss=0.2558 valid_hits@20=0.2904
+sage/both epoch 015 loss=0.2287 valid_hits@20=0.3572
+sage/both epoch 020 loss=0.2119 valid_hits@20=0.3693
+sage/both epoch 025 loss=0.2027 valid_hits@20=0.4202
+sage/both epoch 030 loss=0.1956 valid_hits@20=0.4603
+sage/both epoch 035 loss=0.1886 valid_hits@20=0.3850
+sage/both epoch 040 loss=0.1850 valid_hits@20=0.4398
+sage/both epoch 045 loss=0.1800 valid_hits@20=0.4915
+sage/both epoch 050 loss=0.1771 valid_hits@20=0.5603
+sage/both epoch 055 loss=0.1763 valid_hits@20=0.5416
+sage/both epoch 060 loss=0.1743 valid_hits@20=0.4800
+sage/both epoch 065 loss=0.1703 valid_hits@20=0.4251
+Search results: /home/bradenatolman/Documents/bat_College/5640/drug-drug-interactions/part2/runs/search_seed42_20261205_105558/trials.csv
