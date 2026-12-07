@@ -29,7 +29,6 @@ class DDISplit:
     valid_negatives: torch.Tensor
     test_edges: torch.Tensor
     test_negatives: torch.Tensor
-    known_positive_edge_index: torch.Tensor
     split_name: SplitName
     split_seed: int | None
 
@@ -64,23 +63,20 @@ def _require_disjoint(
 
 
 def sample_undirected_negatives(
-    known_positive_edge_index: torch.Tensor,
+    excluded_edge_index: torch.Tensor,
     num_nodes: int,
     count: int,
 ) -> torch.Tensor:
-    """Sample exactly ``count`` non-edges, excluding all known positives."""
+    """Sample exactly ``count`` non-edges, excluding the supplied edges."""
     if count < 0:
         raise ValueError(f"Negative sample count cannot be negative: {count}.")
-    known_positive_edge_index = known_positive_edge_index.cpu()
-    if (
-        known_positive_edge_index.ndim != 2
-        or known_positive_edge_index.size(0) != 2
-    ):
-        raise ValueError("known_positive_edge_index must have shape [2, num_edges].")
+    excluded_edge_index = excluded_edge_index.cpu()
+    if excluded_edge_index.ndim != 2 or excluded_edge_index.size(0) != 2:
+        raise ValueError("excluded_edge_index must have shape [2, num_edges].")
 
     requested_count = count + count % 2
     sampled = negative_sampling(
-        edge_index=known_positive_edge_index,
+        edge_index=excluded_edge_index,
         num_nodes=num_nodes,
         num_neg_samples=requested_count,
         force_undirected=True,
@@ -191,7 +187,6 @@ def make_random_split(benchmark: DDISplit, seed: int = 42) -> DDISplit:
         valid_negatives=valid_negatives,
         test_edges=test_edges,
         test_negatives=test_negatives,
-        known_positive_edge_index=benchmark.train_edge_index,
         split_name="random",
         split_seed=seed,
     )
@@ -274,7 +269,6 @@ def load_ogb_ddi(dataset_root: str | Path | None = None) -> DDISplit:
     if not torch.equal(graph_keys, expected_train_keys):
         raise ValueError("OGB message-passing graph does not match the official train split.")
 
-    all_positive_edges = torch.cat((train_edges, valid_edges, test_edges), dim=0)
     return DDISplit(
         num_nodes=num_nodes,
         train_edges=train_edges,
@@ -284,9 +278,6 @@ def load_ogb_ddi(dataset_root: str | Path | None = None) -> DDISplit:
         valid_negatives=valid_negatives,
         test_edges=test_edges,
         test_negatives=test_negatives,
-        known_positive_edge_index=to_undirected(
-            all_positive_edges.t().contiguous(), num_nodes=num_nodes
-        ),
         split_name="benchmark",
         split_seed=None,
     )

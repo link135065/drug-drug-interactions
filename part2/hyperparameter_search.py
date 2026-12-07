@@ -237,13 +237,13 @@ def _model_features(
 
 
 def sample_training_negatives(
-    known_positive_edge_index: torch.Tensor,
+    train_edge_index: torch.Tensor,
     num_nodes: int,
     count: int,
 ) -> torch.Tensor:
-    """Sample training non-edges while excluding every known positive pair."""
+    """Sample training non-edges while excluding training positives only."""
     return sample_undirected_negatives(
-        known_positive_edge_index,
+        train_edge_index,
         num_nodes,
         count,
     )
@@ -273,10 +273,9 @@ def train_epoch(
 
     for positive_batch in edge_loader:
         positive_batch = positive_batch.to(device)
-        # Fresh negatives each batch provide variety while excluding positives
-        # held out for validation or testing.
+        # Held-out positives are intentionally unknown to the training sampler.
         negative_batch = sample_training_negatives(
-            split.known_positive_edge_index,
+            split.train_edge_index,
             split.num_nodes,
             positive_batch.size(0),
         ).to(device)

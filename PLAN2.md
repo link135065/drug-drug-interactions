@@ -105,15 +105,15 @@ selecting search checkpoints independently by validation Hits@20.
 ### Implementation steps
 
 1. Add a shared split-data type for train/validation/test positives and
-   negatives, the training adjacency, all known source positives, split name,
-   and split seed.
+   negatives, the training adjacency, split name, and split seed.
 2. Keep the official OGB loader unchanged behind an adapter. Add a deterministic
    random adapter that mirrors the notebook: deduplicate the OGB graph's
    undirected training edges, partition by the official split proportions, and
    generate validation/test negatives from all source positives.
 3. Keep message passing limited to each split's training positives. Ensure
-   training negative sampling excludes all known positives in that split's
-   source graph, so held-out positives are not used as negative labels.
+   training negative sampling excludes only that split's training positives;
+   validation/test positives must not be used by the training sampler. Some
+   held-out positives may therefore be sampled as training negatives.
 4. Run 5 trials for each model/input/split combination. Add the split name and
    split seed to trial rows, logs, and checkpoint paths so results cannot
    overwrite one another.
