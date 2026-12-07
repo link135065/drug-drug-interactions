@@ -323,7 +323,7 @@ def evaluate_hits(
     positive_edges: torch.Tensor,
     negative_edges: torch.Tensor,
     node_features: torch.Tensor | None,
-    target_protein_indices: torch.Tensor,
+    target_protein_indices: torch.Tensor | None,
     evaluator: Evaluator,
     device: torch.device,
 ) -> tuple[float, float]:

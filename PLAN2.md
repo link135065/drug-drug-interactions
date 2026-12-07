@@ -223,6 +223,12 @@ selecting search checkpoints independently by validation Hits@20.
   split only after tuning is frozen, for each final seed.
 - Save enough metadata to reproduce each trial and calculate final
   mean/standard deviation.
+- The optional `part2/evaluate_checkpoints.py` utility can annotate every
+  available search checkpoint with test Hits@20, Hits@50, and the
+  validation-minus-test Hits@20 gap. These per-trial test scores are for
+  overfitting diagnostics only and must not be used to select configurations
+  or tune ranges; missing checkpoints are reported without changing that run's
+  CSV.
 
 ## Out of scope for the initial search
 
