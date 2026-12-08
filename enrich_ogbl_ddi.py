@@ -7,7 +7,6 @@ Outputs:
   enriched_ogbl_ddi.json
 """
 
-import argparse
 import csv
 import gzip
 import json
@@ -378,15 +377,10 @@ def enrich_targets_transporters(nodes: dict, filtered_csv: Path):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset-dir", default="dataset", help="Dataset directory (default: dataset)")
-    parser.add_argument("--node-limit", type=int, default=0, help="Limit nodes for testing; 0 means all")
-    parser.add_argument("--edge-limit", type=int, default=0, help="Limit edges for testing; 0 means all")
-    parser.add_argument("--output-dir", default=".", help="Directory for output files")
-    args = parser.parse_args()
+    args={"dataset_dir": "dataset", "output_dir": ".", "node_limit": 0, "edge_limit": 0}
 
-    dataset_dir = Path(args.dataset_dir).resolve()
-    output_dir = Path(args.output_dir).resolve()
+    dataset_dir = Path(args["dataset_dir"]).resolve()
+    output_dir = Path(args["output_dir"]).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     ddi_dir = download_and_extract_ddi(dataset_dir)
@@ -396,8 +390,9 @@ def main():
     nodes = read_node_mapping(mapping_dir / "nodeidx2drugid.csv.gz")
     descriptions = read_descriptions(mapping_dir / "ddi_description.csv.gz", nodes)
 
-    if args.node_limit:
-        nodes = {node_id: node for node_id, node in nodes.items() if node_id < args.node_limit}
+
+    if args["node_limit"]:
+        nodes = {node_id: node for node_id, node in nodes.items() if node_id < args["node_limit"]}
 
     print(f"Loaded {len(nodes)} nodes and {len(descriptions)} unique ID pairs from descriptions")
     cache_path = output_dir / "pubchem_lookup_cache.json"
@@ -426,7 +421,7 @@ def main():
     with edge_output.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=edge_fields)
         writer.writeheader()
-        for edge in read_edges(raw_edge_path, nodes, descriptions, args.edge_limit):
+        for edge in read_edges(raw_edge_path, nodes, descriptions, args["edge_limit"]):
             writer.writerow(edge)
             edge_count += 1
 
@@ -436,7 +431,7 @@ def main():
         json.dump(list(nodes.values()), f, ensure_ascii=False)
         f.write(',"edges":[')
         first_edge = True
-        for edge in read_edges(raw_edge_path, nodes, descriptions, args.edge_limit):
+        for edge in read_edges(raw_edge_path, nodes, descriptions, args["edge_limit"]):
             if not first_edge:
                 f.write(',')
             json.dump(edge, f, ensure_ascii=False)

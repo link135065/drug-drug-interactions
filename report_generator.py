@@ -8,7 +8,6 @@ Outputs:
     dataset_report.json
 """
 
-import argparse
 import json
 from pathlib import Path
 
@@ -172,16 +171,7 @@ def print_report(report):
         )
 
 def main():
-    parser = argparse.ArgumentParser()
-
-    parser.add_argument(
-        "--input-dir",
-        default="."
-    )
-
-    args = parser.parse_args()
-
-    input_dir = Path(args.input_dir)
+    input_dir = Path(".")
 
     nodes_file = input_dir / "enriched_nodes.csv"
     edges_file = input_dir / "enriched_edges.csv"
