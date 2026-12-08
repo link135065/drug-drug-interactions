@@ -1,4 +1,6 @@
 dataset/*
+.vscode
+*.pt
 
 enriched*
 pubchem_lookup_cache.json
