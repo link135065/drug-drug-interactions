@@ -153,3 +153,4 @@ for enrichment in ("base", "nodes"):
     print(f"Train edges: {split_edge['train']['edge'].shape[0]}")
     print(f"Validation edges: {split_edge['valid']['edge'].shape[0]}")
     print(f"Test edges: {split_edge['test']['edge'].shape[0]}")
+

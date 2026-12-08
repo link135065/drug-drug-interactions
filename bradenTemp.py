@@ -6,6 +6,8 @@ from ogb.linkproppred import LinkPropPredDataset, Evaluator
 from sklearn.metrics import average_precision_score, roc_auc_score
 from torch_geometric.data import Data
 
+from torch_geometric.nn import GCNConv, SAGEConv
+
 dataset_root = Path("dataset")
 dataset_directory = dataset_root / "ogbl_ddi"
 dataset_root.mkdir(parents=True, exist_ok=True)

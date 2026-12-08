@@ -3,7 +3,8 @@
 ## Goal
 
 Add a cold-start experiment in `part2/cold_starts.py` to measure how well the
-GCN and GraphSAGE link predictors handle drugs excluded from model fitting.
+feature-driven GraphSAGE link predictor handles drugs excluded from model
+fitting.
 For each held-out drug, compare:
 
 1. Features only (zero known interaction edges).
@@ -14,6 +15,9 @@ For each held-out drug, compare:
 The study must distinguish held-out drugs whose targets are represented among
 training drugs from drugs with target IDs unseen during training. It is an
 inductive/few-shot graph experiment, not a clinical prediction system.
+
+Use the fixed GraphSAGE settings selected for this run: dropout `0.15`,
+learning rate `0.0051`, and batch size `65,536`.
 
 ## Cohorts and target-overlap strata
 
@@ -92,7 +96,7 @@ Evaluate nested support sets at `K = 0, 1, 2, 5, 10, 20, 50, 100, 200`:
 - Do not use `embeddings` or `both` mode for the primary cold-start result:
   their drug-ID embedding rows are learned for the known node IDs and cannot
   provide a trained representation for a genuinely new drug.
-- Keep the shared GNN layers and edge decoder. At inference, extend the node
+- Keep the GraphSAGE layers and MLP edge decoder. At inference, extend the node
   feature rows and message-passing graph with the cold-start drugs and their
   selected support edges. Compute their representations from features and
   graph context using the already-trained model; do not randomly append
@@ -127,8 +131,8 @@ Evaluate nested support sets at `K = 0, 1, 2, 5, 10, 20, 50, 100, 200`:
 2. Select cohorts and target strata before fitting; save their IDs, target
    overlap category, original split, and support eligibility.
 3. Construct the fitting graph and labels after removing all edges touching
-   any cold-start node. Fit the feature-driven GCN/GraphSAGE model using only
-   the remaining training nodes and edges.
+   any cold-start node. Fit the feature-driven GraphSAGE model using only the
+   remaining training nodes and edges.
 4. Select model settings/checkpoints using ordinary training and the
    validation cold-start cohort only. Do not use test cold-start metrics to
    tune the model, select K, or choose support samples.
@@ -143,8 +147,7 @@ Evaluate nested support sets at `K = 0, 1, 2, 5, 10, 20, 50, 100, 200`:
 ## Implementation steps
 
 1. Add `part2/cold_starts.py` with CLI/configuration for split protocol, seed,
-   cohort size, target-stratum counts, support levels, model type, and output
-   directory.
+   cohort size, target-stratum counts, support levels, and output directory.
 2. Add deterministic cohort selection and target-overlap classification;
    fail clearly or report insufficiency if the requested 20-node strata
    cannot be formed.
@@ -156,8 +159,9 @@ Evaluate nested support sets at `K = 0, 1, 2, 5, 10, 20, 50, 100, 200`:
    positives.
 5. Add training-only target vocabulary construction and `UNK` handling (or
    disable target vectors for an explicitly named molecular-only run).
-6. Reuse the existing feature-mode model, optimizer/loss patterns, and
-   evaluator where possible. Do not duplicate model definitions.
+6. Reuse the existing feature-mode GraphSAGE model, optimizer/loss patterns,
+   and evaluator where possible. Do not duplicate model definitions or train
+   GCN/ID-embedding variants in this experiment.
 7. Build the inference graph separately for each nested support level, score
    the fixed query/negative sets, and write detailed per-node and aggregate
    results.
