@@ -158,13 +158,7 @@ def load_graph_data_with_all_enriched_data(
 class GraphNeuralNetwork(nn.Module):
     """A two-layer GCN whose dot products score candidate DDI links."""
 
-    def __init__(
-        self,
-        num_nodes: int,
-        embedding_dim: int = 64,
-        hidden_dim: int = 64,
-        output_dim: int = 32,
-    ) -> None:
+    def __init__(self, num_nodes: int, embedding_dim: int = 64, hidden_dim: int = 64, output_dim: int = 32) -> None:
         super().__init__()
         self.node_embeddings = nn.Embedding(num_nodes, embedding_dim)
         self.conv1 = GCNConv(embedding_dim, hidden_dim)

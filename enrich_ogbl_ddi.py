@@ -276,46 +276,105 @@ def read_edges(raw_edge_path: Path, nodes: dict, descriptions: dict, edge_limit=
             }
             edge_count += 1
 
+def _normalized_column_name(name: str) -> str:
+    return "".join(character.casefold() for character in name if character.isalnum())
+
+
+def _resolve_column(fieldnames, aliases, csv_path: Path) -> str:
+    columns = {
+        _normalized_column_name(name): name
+        for name in fieldnames or ()
+    }
+    for alias in aliases:
+        column = columns.get(_normalized_column_name(alias))
+        if column is not None:
+            return column
+    expected = ", ".join(aliases)
+    raise ValueError(f"{csv_path} must contain one of these columns: {expected}.")
+
+
+def _clean_annotation(value) -> str:
+    value = (value or "").strip()
+    return "" if value.casefold() == "missing" else value
+
+
 def enrich_targets_transporters(nodes: dict, filtered_csv: Path):
     if not filtered_csv.exists():
-        print(f"Filtered file not found: {filtered_csv}")
-        return
-
-    
+        raise FileNotFoundError(f"Filtered file not found: {filtered_csv}")
 
     lookup = {}
 
     with filtered_csv.open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
+        drugbank_column = _resolve_column(
+            reader.fieldnames, ("drugbank_id", "drugbank id"), filtered_csv
+        )
+        name_column = _resolve_column(reader.fieldnames, ("name",), filtered_csv)
+        target_column = _resolve_column(
+            reader.fieldnames,
+            (
+                "target_proteins",
+                "target proteins",
+                "target_protein",
+                "target protein",
+                "targets",
+                "target",
+            ),
+            filtered_csv,
+        )
+        transporter_column = _resolve_column(
+            reader.fieldnames, ("transporters", "transporter"), filtered_csv
+        )
 
         for row in reader:
-            drugbank_id = row["drugbank_id"].strip()
+            drugbank_id = (row.get(drugbank_column) or "").strip()
+            if not drugbank_id:
+                continue
 
-            lookup[drugbank_id] = {
-                "name": row.get("name"),
-                "target": row.get("target"),
-                "transporter": row.get("transporter"),
-            }
+            enrichment = lookup.setdefault(
+                drugbank_id,
+                {"name": "", "target_proteins": set(), "transporters": set()},
+            )
+            name = (row.get(name_column) or "").strip()
+            if name and not enrichment["name"]:
+                enrichment["name"] = name
+            target_proteins = _clean_annotation(row.get(target_column))
+            if target_proteins:
+                enrichment["target_proteins"].add(target_proteins)
+            transporters = _clean_annotation(row.get(transporter_column))
+            if transporters:
+                enrichment["transporters"].add(transporters)
 
     matches = 0
-
-    print(f"Nodes: {len(nodes)}")
-    print(f"Lookup entries: {len(lookup)}")
+    nodes_with_target_proteins = 0
+    nodes_with_transporters = 0
 
     for node in nodes.values():
         enrichment = lookup.get(node["drugbank_id"])
+        if enrichment is None:
+            node["target_proteins"] = ""
+            node["transporter"] = ""
+            continue
 
-        if enrichment:
-            node["target"] = enrichment["target"]
-            node["transporter"] = enrichment["transporter"]
-            matches += 1
+        node["target_proteins"] = " | ".join(
+            sorted(enrichment["target_proteins"])
+        )
+        node["transporter"] = " | ".join(sorted(enrichment["transporters"]))
+        matches += 1
+        nodes_with_target_proteins += bool(node["target_proteins"])
+        nodes_with_transporters += bool(node["transporter"])
 
-            if (enrichment.get("name") and node["name"] and enrichment["name"] != node["name"]):
-                print(f"Name mismatch for {node['drugbank_id']}: {node['name']} != {enrichment['name']}")
+        if enrichment["name"] and node["name"] and enrichment["name"] != node["name"]:
+            print(
+                f"Name mismatch for {node['drugbank_id']}: "
+                f"{node['name']} != {enrichment['name']}"
+            )
 
-
-
-    print(f"Matched target/transporter data for {matches} nodes")
+    print(
+        f"Matched annotations for {matches} nodes: "
+        f"{nodes_with_target_proteins} with target proteins, "
+        f"{nodes_with_transporters} with transporters."
+    )
 
 
 def main():
@@ -344,12 +403,14 @@ def main():
     cache_path = output_dir / "pubchem_lookup_cache.json"
     enrich_structures(nodes, cache_path=cache_path)
 
-    enrich_targets_transporters(nodes, Path("drugbank_filtered.csv"))
+    enrich_targets_transporters(
+        nodes, Path(__file__).resolve().with_name("drugbank_filtered.csv")
+    )
 
     node_output = output_dir / "enriched_nodes.csv"
     node_fields = [
         "node_id", "drugbank_id", "name", "pubchem_cid", "isomeric_smiles",
-        "canonical_smiles", "inchi", "inchikey", "target", "transporter",
+        "canonical_smiles", "inchi", "inchikey", "target_proteins", "transporter",
     ]
     with node_output.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=node_fields, extrasaction="ignore")

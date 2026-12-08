@@ -5,10 +5,15 @@ import torch
 from ogb.linkproppred import LinkPropPredDataset, Evaluator
 from sklearn.metrics import average_precision_score, roc_auc_score
 from torch_geometric.data import Data
+
+from torch_geometric.nn import GCNConv, SAGEConv
+
 dataset_root = Path("dataset")
 dataset_directory = dataset_root / "ogbl_ddi"
+dataset_root.mkdir(parents=True, exist_ok=True)
+
 if not dataset_directory.is_dir():
-    raise FileNotFoundError(f"Dataset directory not found: {dataset_directory}")
+    print("Dataset not found. OGB will download it (internet required).")
 
 # OGB's preprocessed files are trusted legacy pickles. PyTorch 2.6 otherwise
 # attempts a weights-only load and rejects its pickle protocol.
@@ -25,6 +30,7 @@ try:
     graph_dict = dataset[0]
 finally:
     torch.load = original_torch_load
+
 data = Data(
     edge_index=torch.as_tensor(graph_dict["edge_index"], dtype=torch.long),
     num_nodes=graph_dict["num_nodes"],
@@ -36,12 +42,11 @@ test_edges = split_edge["test"]["edge"]
 
 print(f"Loaded {dataset_directory}")
 print(f"Number of nodes: {data.num_nodes}")
-print(f"Number of edges: {data.num_edges}")
+print(f"Number of directed edges: {data.num_edges}")
 print(f"Train edges: {train_edges.shape[0]}")
 print(f"Validation edges: {validation_edges.shape[0]}")
 print(f"Test edges: {test_edges.shape[0]}")
 print(f"Graph keys: {list(graph_dict.keys())}")
-
 
 # --- Print information about the ogbl-ddi dataset ---
 
@@ -175,6 +180,7 @@ def train_epoch(
         edge_index=adj_edge_index,
         num_nodes=num_nodes,
         num_neg_samples=pos_edge.size(0),
+        force_undirected=True,
     ).t().contiguous().to(device)
     neg_logits = model.decoder(h, neg_edge)
 
@@ -204,60 +210,47 @@ def train_epoch(
 
 # Initialize the official OGB grader for ogbl-ddi
 evaluator = Evaluator(name='ogbl-ddi')
-
-def compute_hits_at_k(y_pred_pos, y_pred_neg, k_list=(20, 50, 100)):
-  results = {}
-  for k in k_list:
-    # Find the k-th highest negative score (0-indexed: k - 1)
-    kth_neg_score = torch.topk(y_pred_neg, k).values[-1]
-    hits_k = (y_pred_pos > kth_neg_score).float().mean().item()
-    results[f'hits@{k}'] = hits_k
-  return results
+def compute_hits_at_k(y_pred_pos, y_pred_neg, k_list=(50, 100)):
+    results = {}
+    for k in k_list:
+        kth_neg_score = torch.topk(y_pred_neg, k).values[-1]
+        results[f'hits@{k}'] = (y_pred_pos > kth_neg_score).float().mean().item()
+    return results
 
 
-@torch.no_grad()  # 1. Disable gradient tracking (saves VRAM & runs much faster)
+@torch.no_grad()
 def evaluate(model, adj_edge_index, split_edge, evaluator, device):
-  model.eval()  # 2. Turn OFF Dropout and freeze BatchNorm running stats
+    model.eval()
+    h = model.encoder(adj_edge_index)
 
-  # 3. Compute node embeddings using ONLY the training graph edges!
-  h = model.encoder(adj_edge_index)
+    def get_predictions(edge_pairs):
+        preds = []
+        for start in range(0, edge_pairs.shape[0], 65536):
+            batch_pairs = torch.as_tensor(
+                edge_pairs[start : start + 65536], dtype=torch.long
+            ).to(device)
+            preds.append(model.decoder(h, batch_pairs).cpu())
+        return torch.cat(preds, dim=0)
 
-  def get_predictions(edge_pairs):
-    preds = []
-    # Score edges in chunks of 65,536 to keep GPU memory usage low
-    for start in range(0, edge_pairs.shape[0], 65536):
-      batch_pairs = torch.as_tensor(
-          edge_pairs[start : start + 65536], dtype=torch.long
-      ).to(device)
-      preds.append(model.decoder(h, batch_pairs).cpu())
-    return torch.cat(preds, dim=0)
+    # Validation Set
+    pos_valid_pred = get_predictions(split_edge['valid']['edge'])
+    neg_valid_pred = get_predictions(split_edge['valid']['edge_neg'])
+    valid_hits = evaluator.eval({
+        'y_pred_pos': pos_valid_pred,
+        'y_pred_neg': neg_valid_pred,
+    })['hits@20']
+    valid_k = compute_hits_at_k(pos_valid_pred, neg_valid_pred, k_list=(50, 100))
 
-  # 4. Score Validation Set
-  pos_valid_pred = get_predictions(split_edge['valid']['edge'])
-  neg_valid_pred = get_predictions(split_edge['valid']['edge_neg'])
-  valid_hits = evaluator.eval({
-      'y_pred_pos': pos_valid_pred,
-      'y_pred_neg': neg_valid_pred,
-  })['hits@20']
+    # Test Set
+    pos_test_pred = get_predictions(split_edge['test']['edge'])
+    neg_test_pred = get_predictions(split_edge['test']['edge_neg'])
+    test_hits = evaluator.eval({
+        'y_pred_pos': pos_test_pred,
+        'y_pred_neg': neg_test_pred,
+    })['hits@20']
+    test_k = compute_hits_at_k(pos_test_pred, neg_test_pred, k_list=(50, 100))
 
-  valid_hits_at_k = compute_hits_at_k(pos_valid_pred, neg_valid_pred, k_list=(50, 100))
-
-  # 5. Score Test Set
-  pos_test_pred = get_predictions(split_edge['test']['edge'])
-  neg_test_pred = get_predictions(split_edge['test']['edge_neg'])
-  test_hits = evaluator.eval({
-      'y_pred_pos': pos_test_pred,
-      'y_pred_neg': neg_test_pred,
-  })['hits@20']
-
-  test_hits_at_k = compute_hits_at_k(pos_test_pred, neg_test_pred, k_list=(50, 100))
-
-  
-  valid_hits_at_k = {f'valid_{k}': v for k, v in valid_hits_at_k.items()}
-  test_hits_at_k = {f'test_{k}': v for k, v in test_hits_at_k.items()}
-
-  return valid_hits, test_hits, valid_hits_at_k, test_hits_at_k
-
+    return valid_hits, test_hits, valid_k, test_k
 
 def main():
     NUM_NODES = data.num_nodes
@@ -285,8 +278,8 @@ def main():
 
     best_valid_hits = 0.0
     final_test_hits = 0.0
+    final_test_k = {'hits@50': 0.0, 'hits@100': 0.0}
 
-    # Training Loop
     for epoch in range(1, EPOCHS + 1):
         epoch_start = time.perf_counter()
         loss = train_epoch(
@@ -300,34 +293,38 @@ def main():
             EPOCHS,
         )
 
-        # Evaluate every 5 epochs to keep training fast
         if epoch % 5 == 0 or epoch == 1:
             print(f"Evaluating after epoch {epoch}/{EPOCHS}...", flush=True)
             valid_hits, test_hits, valid_k, test_k = evaluate(
                 model, adj_edge_index, split_edge, evaluator, device
             )
 
-            # Save the best model based ONLY on validation performance
             if valid_hits > best_valid_hits:
                 best_valid_hits = valid_hits
                 final_test_hits = test_hits
+                final_test_k = test_k
                 torch.save(model.state_dict(), 'best_sage_model.pt')
 
             print(
                 f"Epoch {epoch:03d}/{EPOCHS} complete | Mean loss: {loss:.4f} | "
                 f"Valid Hits@20: {valid_hits:.4f} | Test Hits@20: {test_hits:.4f} | "
-                f"Valid Hits@50: {valid_k.get('valid_50', 0.0):.4f} | "
-                f"Valid Hits@100: {valid_k.get('valid_100', 0.0):.4f} | "
-                f"Test Hits@50: {test_k.get('test_50', 0.0):.4f} | "
-                f"Test Hits@100: {test_k.get('test_100', 0.0):.4f} | "
+                f"Valid Hits@50: {valid_k['hits@50']:.4f} | "
+                f"Valid Hits@100: {valid_k['hits@100']:.4f} | "
+                f"Test Hits@50: {test_k['hits@50']:.4f} | "
+                f"Test Hits@100: {test_k['hits@100']:.4f} | "
                 f"Elapsed: {time.perf_counter() - epoch_start:.1f}s",
                 flush=True,
             )
 
-    print("\n--- Training Complete ---")
-    print(f"Best Valid Hits@20: {best_valid_hits:.4f}")
-    print(f"Final Test Hits@20 (at best validation): {final_test_hits:.4f}")
-    
+    print("\n--- Training Complete ---", flush=True)
+    print(f"Best Valid Hits@20: {best_valid_hits:.4f}", flush=True)
+    print(
+        f"Final Test (at best valid) -> "
+        f"Hits@20: {final_test_hits:.4f} | "
+        f"Hits@50: {final_test_k['hits@50']:.4f} | "
+        f"Hits@100: {final_test_k['hits@100']:.4f}",
+        flush=True,
+    )
 
 
 
