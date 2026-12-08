@@ -1,3 +1,4 @@
+from __future__ import annotations
 from pathlib import Path
 import copy
 import numpy as np
@@ -46,103 +47,121 @@ print(f"Test edges: {split_edge['test']['edge'].shape[0]}")
 print(data)
 
 
+
+import csv
 from pathlib import Path
+
 import numpy as np
 import torch
+from rdkit import Chem, RDLogger
+from rdkit.Chem import rdFingerprintGenerator
 from torch_geometric.data import Data
-import gzip
-import csv
 
-def _add_enriched_edges(data: Data, enriched_edges_path: str | Path) -> Data:
-    metadata_fields = (
-        "source_drugbank_id",
-        "target_drugbank_id",
-        "source_name",
-        "target_name",
-        "descriptions",
+RDLogger.DisableLog("rdApp.*")
+
+FINGERPRINT_BITS = 2048
+MORGAN_RADIUS = 2
+REQUIRED_COLUMNS = {"node_id", "isomeric_smiles", "canonical_smiles", "target", "transporter"}
+
+
+def _is_missing(value: str | None) -> bool:
+    value = (value or "").strip()
+    return not value or value.casefold() == "missing"
+
+
+def enrich_nodes(data: Data, csv_path: str | Path = "enriched_nodes.csv") -> Data:
+    """Attach Morgan fingerprints, target-protein indices and coverage stats."""
+    csv_path = Path(csv_path)
+    num_nodes = data.num_nodes
+
+    features = np.zeros((num_nodes, FINGERPRINT_BITS + 1), dtype=np.float32)
+    targets_by_node: list[set[str]] = [set() for _ in range(num_nodes)]
+    seen = np.zeros(num_nodes, dtype=np.bool_)
+    n_smiles_ok = n_smiles_missing = n_smiles_invalid = 0
+
+    generator = rdFingerprintGenerator.GetMorganGenerator(
+        radius=MORGAN_RADIUS, fpSize=FINGERPRINT_BITS, includeChirality=True
     )
-    metadata = {field: [] for field in metadata_fields}
-    enrichment_mask = torch.zeros(data.edge_index.size(1), dtype=torch.bool)
 
-    with Path(enriched_edges_path).open("r", encoding="utf-8", newline="") as file:
-        rows = csv.DictReader(file)
-        row = next(rows, None)
-        for edge_position, edge in enumerate(data.edge_index.T.numpy()):
-            source, target = int(edge[0]), int(edge[1])
-            if row is not None and (
-                int(row["source_node_id"]), int(row["target_node_id"])
-            ) == (source, target):
-                for field in metadata_fields:
-                    metadata[field].append(row[field] or None)
-                enrichment_mask[edge_position] = True
-                row = next(rows, None)
-            else:
-                for field in metadata_fields:
-                    metadata[field].append(None)
+    with csv_path.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        absent = REQUIRED_COLUMNS - set(reader.fieldnames or [])
+        if absent:
+            raise ValueError(f"{csv_path} is missing columns: {sorted(absent)}")
 
-    if row is not None:
-        raise ValueError(
-            "Enriched edge rows are not aligned with the raw edge order or contain "
-            "edges that are not in the base graph."
-        )
-
-    data.edge_enrichment_mask = enrichment_mask
-    for field, values in metadata.items():
-        setattr(data, f"edge_{field}", values)
-    return data
-
-def _add_enriched_nodes(data: Data, enriched_nodes_path: str | Path) -> Data:
-    metadata_fields = (
-        "drugbank_id",
-        "name",
-        "pubchem_cid",
-        "isomeric_smiles",
-        "canonical_smiles",
-        "inchi",
-        "inchikey",
-        "target",
-        "transporter"
-    )
-    metadata: dict[str, list[str | int | None]] = {
-        field: [None] * data.num_nodes for field in metadata_fields
-    }
-
-    with Path(enriched_nodes_path).open("r", encoding="utf-8", newline="") as file:
-        for row in csv.DictReader(file):
+        for row in reader:
             node_id = int(row["node_id"])
-            if not 0 <= node_id < data.num_nodes:
-                raise ValueError(f"Enriched node ID {node_id} is outside the base graph.")
-            if metadata["drugbank_id"][node_id] is not None:
-                raise ValueError(f"Duplicate enriched row for node ID {node_id}.")
-            for field in metadata_fields:
-                value = row[field] or None
-                if field == "pubchem_cid" and value is not None:
-                    metadata[field][node_id] = int(value)
+            if not 0 <= node_id < num_nodes or seen[node_id]:
+                raise ValueError(f"Invalid or duplicate node_id: {node_id}")
+            seen[node_id] = True
+
+            # Prefer isomeric SMILES, fall back to canonical
+            smiles = next(
+                (s.strip() for s in (row["isomeric_smiles"], row["canonical_smiles"])
+                 if not _is_missing(s)),
+                "",
+            )
+            if not smiles:
+                features[node_id, -1] = 1.0
+                n_smiles_missing += 1
+            else:
+                mol = Chem.MolFromSmiles(smiles)
+                if mol is None:
+                    features[node_id, -1] = 1.0
+                    n_smiles_invalid += 1
                 else:
-                    metadata[field][node_id] = value
+                    fp = generator.GetFingerprint(mol)
+                    features[node_id, :FINGERPRINT_BITS] = np.fromiter(
+                        (bit == "1" for bit in fp.ToBitString()),
+                        dtype=np.float32,
+                        count=FINGERPRINT_BITS,
+                    )
+                    n_smiles_ok += 1
 
-    if any(value is None for value in metadata["drugbank_id"]):
-        raise ValueError("Enriched node data must contain exactly one row for every base node.")
+            targets_by_node[node_id].update(
+                t.strip() for t in (row["target"] or "").split(" ")
+                if not _is_missing(t)
+            )
+            targets_by_node[node_id].update(
+                t.strip() for t in (row["transporter"] or "").split(" ")
+                if not _is_missing(t)
+            )
 
-    for field, values in metadata.items():
-        setattr(data, f"node_{field}", values)
+    if not seen.all():
+        raise ValueError(f"CSV is missing {int((~seen).sum())} node IDs.")
+
+    unique_targets = sorted({t for ts in targets_by_node for t in ts})
+    vocab = {t: i + 1 for i, t in enumerate(unique_targets)}  # 0 = padding
+    max_targets = max((len(ts) for ts in targets_by_node), default=0)
+
+    target_indices = torch.zeros((num_nodes, max(1, max_targets)), dtype=torch.long)
+    for node_id, ts in enumerate(targets_by_node):
+        for col, t in enumerate(sorted(ts)):
+            target_indices[node_id, col] = vocab[t]
+
+    data.x = torch.from_numpy(features)
+    data.target_protein_indices = target_indices
+    data.num_target_proteins = len(vocab)
+    data.target_vocab = vocab
+    data.enrichment_stats = {
+        "smiles_ok": n_smiles_ok,
+        "smiles_missing": n_smiles_missing,
+        "smiles_invalid": n_smiles_invalid,
+        "nodes_with_targets": sum(bool(ts) for ts in targets_by_node),
+        "unique_targets": len(vocab),
+        "max_targets_per_node": max_targets,
+    }
+    print("Enrichment coverage:", data.enrichment_stats)
     return data
 
-def apply_enrichment(
-    data: Data,
-    enrichment: str,
-) -> Data:
 
+def apply_enrichment(data: Data, enrichment: str) -> Data:
     if enrichment == "base":
         return data
     if enrichment == "nodes":
-        return _add_enriched_nodes(data, Path("enriched_nodes.csv"))
-    if enrichment == "edges":
-        return _add_enriched_edges(data, Path("enriched_edges.csv"))
-    if enrichment == "all":
-        data = _add_enriched_nodes(data, Path("enriched_nodes.csv"))
-        return _add_enriched_edges(data, Path("enriched_edges.csv"))
+        return enrich_nodes(data, "enriched_nodes.csv")
     raise ValueError(f"Unknown enrichment type: {enrichment}")
+
 
 for enrichment in ("base", "nodes"):
     data, split_edge,_ = load_graph_data(dataset_root)
@@ -153,4 +172,3 @@ for enrichment in ("base", "nodes"):
     print(f"Train edges: {split_edge['train']['edge'].shape[0]}")
     print(f"Validation edges: {split_edge['valid']['edge'].shape[0]}")
     print(f"Test edges: {split_edge['test']['edge'].shape[0]}")
-
