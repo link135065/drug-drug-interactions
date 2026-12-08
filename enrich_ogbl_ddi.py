@@ -7,7 +7,6 @@ Outputs:
   enriched_ogbl_ddi.json
 """
 
-import argparse
 import csv
 import gzip
 import json

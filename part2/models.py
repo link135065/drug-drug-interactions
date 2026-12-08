@@ -29,7 +29,6 @@ class NodeInput(nn.Module):
     ) -> None:
         super().__init__()
         self.input_mode = input_mode
-
         if input_mode in ("embeddings", "both"):
             self.embedding = nn.Embedding(num_nodes, latent_dim)
             if xavier_init:
@@ -164,4 +163,3 @@ def build_model(
     encoder = TwoLayerEncoder(model_name, node_input, dropout)
     decoder = MLPDecoder(LATENT_DIM, dropout) if model_name == "sage" else DotProductDecoder()
     return LinkPredictionModel(encoder, decoder)
-
