@@ -159,7 +159,7 @@ def _eligible_query_edges(
 
 
 def _select_cold_nodes(
-    splits: dict[str, DDISplit],
+    split: DDISplit,
     target_sets: list[set[str]],
     seed: int,
     max_support: int,
@@ -167,9 +167,9 @@ def _select_cold_nodes(
 ) -> tuple[dict[str, tuple[int, ...]], set[int], set[int]]:
     """Choose disjoint, target-stratified cohorts with enough support edges."""
     split_edges = {
-        "train": splits["train"].train_edges,
-        "valid": splits["train"].valid_edges,
-        "test": splits["train"].test_edges,
+        "train": split.train_edges,
+        "valid": split.valid_edges,
+        "test": split.test_edges,
     }
     candidates = {
         name: set(int(node) for node in edges.reshape(-1).tolist())
@@ -177,7 +177,7 @@ def _select_cold_nodes(
     }
     potential_categories = _candidate_categories(target_sets)
     train_degree = Counter(
-        int(node) for node in splits["train"].train_edges.reshape(-1).tolist()
+        int(node) for node in split.train_edges.reshape(-1).tolist()
     )
 
     for attempt in range(attempts):
@@ -211,14 +211,8 @@ def _select_cold_nodes(
             continue
 
         cold_nodes = used_nodes
-        known_nodes = set(range(splits["train"].num_nodes)) - cold_nodes
-        fit_edges = [
-            edge
-            for edge in _edge_rows(splits["train"].train_edges)
-            if edge[0] in known_nodes and edge[1] in known_nodes
-        ]
-        fit_node_ids = {node for edge in fit_edges for node in edge}
-        fit_target_ids = _training_target_set(target_sets, fit_node_ids)
+        known_nodes = set(range(split.num_nodes)) - cold_nodes
+        fit_target_ids = _training_target_set(target_sets, known_nodes)
 
         categories_are_valid = True
         for cohort_name, node_ids in selected.items():
@@ -231,7 +225,7 @@ def _select_cold_nodes(
                 break
 
             support_count = Counter()
-            for source, target in _edge_rows(splits["train"].train_edges):
+            for source, target in _edge_rows(split.train_edges):
                 if source in node_ids and target in known_nodes:
                     support_count[source] += 1
                 elif target in node_ids and source in known_nodes:
@@ -252,7 +246,7 @@ def _select_cold_nodes(
         if not categories_are_valid:
             continue
 
-        return selected, cold_nodes, fit_node_ids
+        return selected, cold_nodes, known_nodes
 
     raise ValueError(
         "Could not select 20 disjoint nodes per split with the requested "
@@ -308,7 +302,7 @@ def _make_protocol(
     target_sets: list[set[str]],
     selected_nodes: dict[str, tuple[int, ...]],
     cold_nodes: set[int],
-    fit_node_ids: set[int],
+    training_node_ids: set[int],
     seed: int,
     max_support: int,
 ) -> ColdProtocol:
@@ -417,7 +411,7 @@ def _make_protocol(
             seed + 101 + COHORT_NAMES.index(cohort_name),
         )
         negative_nodes = tuple(source for source, _ in negative_edges)
-        fit_target_ids = _training_target_set(target_sets, fit_node_ids)
+        fit_target_ids = _training_target_set(target_sets, training_node_ids)
         categories = {
             node: _category_from_training_targets(node, target_sets, fit_target_ids)
             for node in node_ids
@@ -450,7 +444,7 @@ def _make_protocol(
 def _training_target_inputs(
     all_target_indices: torch.Tensor,
     full_vocab: dict[str, int],
-    fit_node_ids: set[int],
+    training_node_ids: set[int],
 ) -> tuple[torch.Tensor, dict[str, int], int]:
     """Reindex target IDs from fitting nodes and map unseen proteins to UNK."""
     proteins_by_original_index = {
@@ -459,7 +453,7 @@ def _training_target_inputs(
     fit_proteins = sorted(
         {
             proteins_by_original_index[int(index)]
-            for node_id in fit_node_ids
+            for node_id in training_node_ids
             for index in all_target_indices[node_id].tolist()
             if int(index) != 0
         }
@@ -543,6 +537,7 @@ def _evaluate_cohort(
     list[dict[str, Any]],
     list[tuple[int, int]],
 ]:
+    model.eval()
     eligible_nodes = tuple(
         node
         for node in cohort.node_ids
@@ -717,7 +712,6 @@ def _evaluate_cohort(
 def _train_epoch(
     model: SAGEModel,
     train_edges: torch.Tensor,
-    train_edge_index: torch.Tensor,
     negative_exclusion_edge_index: torch.Tensor,
     adjacency: torch.Tensor,
     node_features: torch.Tensor,
@@ -768,29 +762,20 @@ def _train_epoch(
     return total_loss / batches
 
 
-def _make_full_split_map(
-    split: DDISplit,
-) -> dict[str, DDISplit]:
-    return {
-        "train": split,
-        "valid": split,
-        "test": split,
-    }
-
-
 def _construct_protocol(
     split: DDISplit,
     benchmark: DDISplit,
     all_target_indices: torch.Tensor,
     full_target_vocab: dict[str, int],
     seed: int,
+    max_support: int,
 ) -> tuple[ColdProtocol, torch.Tensor, dict[str, int], int]:
     target_sets = _get_target_sets(all_target_indices, full_target_vocab)
-    selected_nodes, cold_nodes, fit_node_ids = _select_cold_nodes(
-        _make_full_split_map(split),
+    selected_nodes, cold_nodes, training_node_ids = _select_cold_nodes(
+        split,
         target_sets,
         seed,
-        max_support=max(SUPPORT_LEVELS),
+        max_support=max_support,
     )
     protocol = _make_protocol(
         split,
@@ -798,15 +783,15 @@ def _construct_protocol(
         target_sets,
         selected_nodes,
         cold_nodes,
-        fit_node_ids,
+        training_node_ids,
         seed,
-        max_support=max(SUPPORT_LEVELS),
+        max_support=max_support,
     )
     mapped_targets, fit_target_vocab, unknown_target_index = (
         _training_target_inputs(
             all_target_indices,
             full_target_vocab,
-            fit_node_ids,
+            training_node_ids,
         )
     )
     return protocol, mapped_targets, fit_target_vocab, unknown_target_index
@@ -822,6 +807,8 @@ def _train_and_evaluate(
     seed: int,
     output_dir: Path,
     max_epochs: int,
+    support_levels: tuple[int, ...],
+    support_repeats: int,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     known_node_ids = list(protocol.known_node_ids)
@@ -867,7 +854,6 @@ def _train_and_evaluate(
         mean_loss = _train_epoch(
             model,
             train_edges,
-            train_edge_index,
             exclusion_edge_index,
             adjacency,
             node_features,
@@ -956,9 +942,9 @@ def _train_and_evaluate(
     support_edge_rows: list[dict[str, Any]] = []
     for cohort_name in COHORT_NAMES:
         cohort = protocol.cohorts[cohort_name]
-        for support_repeat in range(SUPPORT_REPEATS):
+        for support_repeat in range(support_repeats):
             support_seed = seed + 10_000 * (support_repeat + 1)
-            for support_level in SUPPORT_LEVELS:
+            for support_level in support_levels:
                 metric_rows, node_rows, selected_support = _evaluate_cohort(
                     model,
                     protocol,
@@ -1118,6 +1104,19 @@ def _parse_args() -> argparse.Namespace:
         help="Maximum epochs; validation early stopping still applies.",
     )
     parser.add_argument(
+        "--support-levels",
+        type=int,
+        nargs="+",
+        default=SUPPORT_LEVELS,
+        help="Known-interaction counts to test (default: all planned levels).",
+    )
+    parser.add_argument(
+        "--support-repeats",
+        type=int,
+        default=SUPPORT_REPEATS,
+        help="Number of seeded support-edge samples per level.",
+    )
+    parser.add_argument(
         "--prepare-only",
         action="store_true",
         help="Build and validate cold cohorts and write their metadata without training.",
@@ -1128,6 +1127,19 @@ def _parse_args() -> argparse.Namespace:
 def _run(args: argparse.Namespace) -> None:
     if args.max_epochs < 1:
         raise SystemExit("--max-epochs must be positive.")
+    support_levels = tuple(args.support_levels)
+    if (
+        not support_levels
+        or support_levels[0] != 0
+        or tuple(sorted(set(support_levels))) != support_levels
+        or any(level < 0 for level in support_levels)
+    ):
+        raise SystemExit(
+            "--support-levels must be unique, increasing nonnegative integers "
+            "starting with 0."
+        )
+    if args.support_repeats < 1:
+        raise SystemExit("--support-repeats must be positive.")
     benchmark = load_ogb_ddi(args.dataset_root)
     if args.split == "benchmark":
         splits = [benchmark]
@@ -1173,6 +1185,7 @@ def _run(args: argparse.Namespace) -> None:
                 all_target_indices,
                 full_target_vocab,
                 args.seed,
+                max(support_levels),
             )
         )
         config: dict[str, Any] = {
@@ -1185,8 +1198,8 @@ def _run(args: argparse.Namespace) -> None:
             "seed": args.seed,
             "split": protocol.split_name,
             "split_seed": protocol.split_seed,
-            "support_levels": SUPPORT_LEVELS,
-            "support_repeats": SUPPORT_REPEATS,
+            "support_levels": support_levels,
+            "support_repeats": args.support_repeats,
             "target_unk_mask_probability": TARGET_UNK_MASK_PROBABILITY,
             "target_vocab_size": len(fit_target_vocab),
             "target_unknown_index": unknown_target_index,
@@ -1217,6 +1230,8 @@ def _run(args: argparse.Namespace) -> None:
             args.seed,
             split_dir,
             args.max_epochs,
+            support_levels,
+            args.support_repeats,
         )
 
 
