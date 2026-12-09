@@ -7,6 +7,7 @@ import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import fmean
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -203,21 +204,30 @@ def plot_hyperparameters(trials: list[Trial], log_path: Path, output_path: Path)
 def plot_learning_curves(
     trials: list[Trial], log_path: Path, output_path: Path
 ) -> None:
-    """Plot validation Hits@20 versus epoch for all trials in a run."""
+    """Plot the mean validation Hits@20 per setting across its trials."""
     groups = list(dict.fromkeys(trial.group for trial in trials))
     color_map = plt.get_cmap("tab20")
     colors = {group: color_map(index % 20) for index, group in enumerate(groups)}
-    figure, axis = plt.subplots(figsize=(12, 7), constrained_layout=True)
+    scores_by_group: dict[str, dict[int, list[float]]] = {
+        group: {} for group in groups
+    }
     for trial in trials:
-        if not trial.scores:
+        for score in trial.scores:
+            scores_by_group[trial.group].setdefault(score.epoch, []).append(
+                score.hits20
+            )
+
+    figure, axis = plt.subplots(figsize=(12, 7), constrained_layout=True)
+    for group in groups:
+        scores_by_epoch = scores_by_group[group]
+        if not scores_by_epoch:
             continue
-        ordered_scores = sorted(trial.scores, key=lambda score: score.epoch)
+        epochs = sorted(scores_by_epoch)
         axis.plot(
-            [score.epoch for score in ordered_scores],
-            [score.hits20 for score in ordered_scores],
-            color=colors[trial.group],
-            alpha=0.45,
-            linewidth=1.2,
+            epochs,
+            [fmean(scores_by_epoch[epoch]) for epoch in epochs],
+            color=colors[group],
+            linewidth=2,
         )
 
     handles = [Line2D([0], [0], color=colors[group], label=group) for group in groups]
