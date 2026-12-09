@@ -500,6 +500,13 @@ def make_sparse_adjacency(
     ).coalesce().to_sparse_csr().to(device)
 
 
+
+
+
+
+
+
+
 # ########################################################### [markdown]
 # ## 4. Define the models
 #
@@ -1804,15 +1811,7 @@ def run_cold_node_tests(
         set(protocol.known_node_ids),
     )
     known_ids = list(protocol.known_node_ids)
-    known_to_local = {node: index for index, node in enumerate(known_ids)}
-    all_known_pairs = remap_edges(
-        edge_rows(protocol.all_known_positive_edges),
-        known_to_local,
-    )
-    negative_exclusion = to_undirected(
-        all_known_pairs.t().contiguous(),
-        num_nodes=len(known_ids),
-    )
+
     train_adjacency = make_sparse_adjacency(
         protocol.train_edge_index,
         len(known_ids),
@@ -1852,17 +1851,14 @@ def run_cold_node_tests(
     best_valid = float("-inf")
     best_epoch = 0
     stale = 0
-    cold_adjacency = train_adjacency
-    cold_feature_batch = train_features
-    cold_target_batch = train_targets
 
     for epoch in range(1, MAX_EPOCHS + 1):
         loss = train_epoch(
             cold_model,
             cold_train_split,
-            cold_adjacency,
-            cold_feature_batch,
-            cold_target_batch,
+            train_adjacency,
+            train_features,
+            train_targets,
             config,
             optimizer,
             device,
@@ -2068,9 +2064,6 @@ def run_all() -> None:
         "benchmark": benchmark,
         "random": make_random_split(benchmark, RANDOM_SPLIT_SEED),
     }
-    unknown_splits = set(SPLIT_PROTOCOLS) - set(split_by_name)
-    if unknown_splits:
-        raise ValueError(f"Unknown split protocol(s): {sorted(unknown_splits)}.")
     splits = [split_by_name[name] for name in SPLIT_PROTOCOLS]
     for split in splits:
         print(
@@ -2106,8 +2099,6 @@ def run_all() -> None:
         print(f"Search trial table: {trial_csv.resolve()}")
 
     if RUN_FINAL_TESTING:
-        if trial_csv is None:
-            raise ValueError("RUN_FINAL_TESTING requires RUN_SEARCH in this file.")
         final_csv, summary_csv = run_final_tests(
             trial_csv,
             splits,
