@@ -1,0 +1,12 @@
+{
+  "source_split": "benchmark",
+  "seed": 42,
+  "target_quotas_per_cohort": {
+    "unannotated": 10,
+    "shared_target": 5,
+    "no_shared_target": 5
+  },
+  "held_out_nodes": 60,
+  "fitting_nodes": 4207,
+  "fitting_training_edges": 1026851
+}

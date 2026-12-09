@@ -75,9 +75,6 @@ COLD_TARGET_QUOTAS = {
 }
 COLD_SELECTION_ATTEMPTS = 500
 COLD_TARGET_MASK_PROBABILITY = 0.15
-COLD_DROPOUT = 0.5
-COLD_LEARNING_RATE = 0.00079
-COLD_BATCH_SIZE = 16_384
 
 #########################################################################
 
@@ -138,9 +135,6 @@ def write_run_config(run_dir: Path) -> None:
                 "cold_support_repeats": COLD_SUPPORT_REPEATS,
                 "cold_target_quotas": COLD_TARGET_QUOTAS,
                 "cold_target_mask_probability": COLD_TARGET_MASK_PROBABILITY,
-                "cold_dropout": COLD_DROPOUT,
-                "cold_learning_rate": COLD_LEARNING_RATE,
-                "cold_batch_size": COLD_BATCH_SIZE,
             },
             file,
             indent=2,
@@ -1696,83 +1690,128 @@ def run_cold_node_tests(
         split_seed=split.split_seed,
     )
 
-    set_seed(SEARCH_SEED)
-    config = TrialConfig(
-        dropout=COLD_DROPOUT,
-        learning_rate=COLD_LEARNING_RATE,
-        batch_size=COLD_BATCH_SIZE,
-    )
+    config_rng = random.Random(SEARCH_SEED)
+    trial_rows = []
+    best_state: dict[str, torch.Tensor] | None = None
+    best_config: TrialConfig | None = None
+    best_valid = float("-inf")
+    best_epoch = 0
+    best_trial = 0
+
+    for trial in range(1, TRIALS_PER_SETTING + 1):
+        config = sample_trial_config(config_rng, "sage", "features")
+        trial_seed = SEARCH_SEED + trial - 1
+        set_seed(trial_seed)
+        cold_model = build_model(
+            "sage",
+            len(known_ids),
+            protocol.fingerprints.size(1),
+            "features",
+            config.dropout,
+            len(fitting_vocab) + 1,
+        ).to(device)
+        optimizer = torch.optim.Adam(cold_model.parameters(), lr=config.learning_rate)
+        loader_generator = torch.Generator(device="cpu").manual_seed(trial_seed)
+        trial_best_state: dict[str, torch.Tensor] | None = None
+        trial_best_valid = float("-inf")
+        trial_best_epoch = 0
+        stale = 0
+
+        for epoch in range(1, MAX_EPOCHS + 1):
+            loss = train_epoch(
+                cold_model,
+                cold_train_split,
+                train_adjacency,
+                train_features,
+                train_targets,
+                config,
+                optimizer,
+                device,
+                loader_generator,
+                unknown_target_index=unknown_index,
+                target_mask_probability=COLD_TARGET_MASK_PROBABILITY,
+            )
+            if epoch != 1 and epoch % VALIDATION_INTERVAL:
+                continue
+            valid_rows = evaluate_cold_cohort(
+                cold_model,
+                protocol,
+                protocol.cohorts["valid"],
+                device,
+                0,
+                SEARCH_SEED,
+            )
+            valid_overall = next(
+                row for row in valid_rows if row["target_group"] == "overall"
+            )
+            valid20 = valid_overall["hits20"]
+            if valid20 is None:
+                raise ValueError("Cold validation has fewer than 20 negatives.")
+            print(
+                f"cold trial={trial} epoch={epoch} loss={loss:.4f} "
+                f"valid@20={valid20:.4f}"
+            )
+            if valid20 > trial_best_valid:
+                trial_best_valid = valid20
+                trial_best_epoch = epoch
+                trial_best_state = {
+                    name: value.detach().cpu().clone()
+                    for name, value in cold_model.state_dict().items()
+                }
+                stale = 0
+            else:
+                stale += 1
+                if stale >= EARLY_STOPPING_CHECKS:
+                    break
+
+        if trial_best_state is None:
+            raise RuntimeError(
+                f"Cold-start trial {trial} did not produce a validation checkpoint."
+            )
+        trial_rows.append(
+            {
+                "trial": trial,
+                "seed": trial_seed,
+                "dropout": config.dropout,
+                "learning_rate": config.learning_rate,
+                "batch_size": config.batch_size,
+                "best_epoch": trial_best_epoch,
+                "best_valid_cold_hits20": trial_best_valid,
+            }
+        )
+        if trial_best_valid > best_valid:
+            best_state = trial_best_state
+            best_config = config
+            best_valid = trial_best_valid
+            best_epoch = trial_best_epoch
+            best_trial = trial
+
+    if best_state is None or best_config is None:
+        raise RuntimeError("Cold-start search did not produce a validation checkpoint.")
     cold_model = build_model(
         "sage",
         len(known_ids),
         protocol.fingerprints.size(1),
         "features",
-        config.dropout,
+        best_config.dropout,
         len(fitting_vocab) + 1,
     ).to(device)
-    optimizer = torch.optim.Adam(cold_model.parameters(), lr=config.learning_rate)
-    loader_generator = torch.Generator(device="cpu").manual_seed(SEARCH_SEED)
-    best_state = None
-    best_valid = float("-inf")
-    best_epoch = 0
-    stale = 0
-    # CHANGED: removed the cold_adjacency / cold_feature_batch / cold_target_batch aliases and pass
-    # train_adjacency, train_features and train_targets directly.
-
-    for epoch in range(1, MAX_EPOCHS + 1):
-        loss = train_epoch(
-            cold_model,
-            cold_train_split,
-            train_adjacency,
-            train_features,
-            train_targets,
-            config,
-            optimizer,
-            device,
-            loader_generator,
-            unknown_target_index=unknown_index,
-            target_mask_probability=COLD_TARGET_MASK_PROBABILITY,
-        )
-        if epoch != 1 and epoch % VALIDATION_INTERVAL:
-            continue
-        valid_rows = evaluate_cold_cohort(
-            cold_model,
-            protocol,
-            protocol.cohorts["valid"],
-            device,
-            0,
-            SEARCH_SEED,
-        )
-        valid_overall = next(row for row in valid_rows if row["target_group"] == "overall")
-        valid20 = valid_overall["hits20"]
-        if valid20 is None:
-            raise ValueError("Cold validation has fewer than 20 negatives.")
-        print(f"cold epoch={epoch} loss={loss:.4f} valid@20={valid20:.4f}")
-        if valid20 > best_valid:
-            best_valid = valid20
-            best_epoch = epoch
-            best_state = {
-                name: value.detach().cpu().clone()
-                for name, value in cold_model.state_dict().items()
-            }
-            stale = 0
-        else:
-            stale += 1
-            if stale >= EARLY_STOPPING_CHECKS:
-                break
-    if best_state is None:
-        raise RuntimeError("Cold-start run did not produce a validation checkpoint.")
     cold_model.load_state_dict(best_state)
 
     cold_dir = run_dir / "cold_nodes"
     cold_dir.mkdir(parents=True, exist_ok=True)
+    write_rows(cold_dir / "trials.csv", trial_rows)
     checkpoint = cold_dir / "best_cold_sage_features.pt"
     torch.save(
         {
             "model_state_dict": best_state,
             "model": "sage",
             "input_mode": "features",
-            "dropout": config.dropout,
+            "dropout": best_config.dropout,
+            "learning_rate": best_config.learning_rate,
+            "batch_size": best_config.batch_size,
+            "trial": best_trial,
+            "seed": SEARCH_SEED + best_trial - 1,
             "best_epoch": best_epoch,
             "best_valid_cold_hits20": best_valid,
             "known_node_ids": protocol.known_node_ids,
@@ -1801,6 +1840,7 @@ def run_cold_node_tests(
                         "split": split.split_name,
                         "seed": SEARCH_SEED,
                         "repeat": repeat,
+                        "best_trial": best_trial,
                         "best_epoch": best_epoch,
                     }
                     for row in rows
@@ -1859,8 +1899,8 @@ def run_cold_node_tests(
 
 
 
+run_dir = new_run_directory()
 def search():
-    run_dir = new_run_directory()
     write_run_config(run_dir)
     print(f"Run directory: {run_dir.resolve()}")
 
@@ -1875,6 +1915,7 @@ def search():
         run_dir,
     )
     print(f"Search trial table: {trial_csv.resolve()}")
+    return trial_csv
 
 
 
@@ -1882,7 +1923,7 @@ def search():
 #########################################################################
 
 
-def test(): 
+def test(trial_csv: Path) -> list[dict[str, str]]:
     scored_csv = score_search_checkpoints(
         trial_csv,
         splits,
@@ -1895,7 +1936,7 @@ def test():
         run_dir,
     )
     print(f"Test scores for every saved model: {scored_csv.resolve()}")
-    best_models = best_models_by_input_mode(scored_csv, run_dir)
+    return best_models_by_input_mode(scored_csv, run_dir)
 
 
 
@@ -1903,8 +1944,8 @@ def test():
 #########################################################################
 
 
-def cold():
-    if "run_dir" not in globals():
+def cold(run_dir: Path | None = None) -> None:
+    if run_dir is None:
         run_dir = new_run_directory()
     run_cold_node_tests(cold_protocol, device, run_dir)
     print("Workflow complete.")
@@ -1913,6 +1954,6 @@ def cold():
 ######
 
 
-search()  # Run the hyperparameter search and save checkpoints.
-test()  # Score every saved checkpoint on the test set and save the scored table
-cold()  # Train and evaluate the cold-start protocol, saving support-level metrics and a checkpoint.
+#trial_csv = search()  # Run the hyperparameter search and save checkpoints.
+#best_models = test(trial_csv)  # Score every saved checkpoint on the test set and save the scored table.
+cold(run_dir)  # Search Sage/features on cold validation, then evaluate the selected model.
