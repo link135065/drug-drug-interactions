@@ -2,6 +2,26 @@
 
 from __future__ import annotations
 
+# ##################################################################################### [markdown]
+# # DDI model search and final evaluation
+#
+# ## Run sequence
+# 1. Parse run options (`main`): choose `search` or `final`, the split protocol,
+#    seeds, and input/output paths.
+# 2. Load OGB's official split (`_run`). Optionally derive a notebook-style
+#    random split from the official training positives.
+# 3. Load Morgan fingerprints and target-protein annotations; build and cache
+#    the train-only message-passing adjacency for each split.
+# 4. In `search`, iterate over split × model × input mode × trial. Sample
+#    hyperparameters, train, and keep each trial's best validation checkpoint.
+# 5. In `final`, choose the best completed search trial using validation
+#    Hits@20, retrain that configuration with each final seed, then evaluate
+#    the held-out test split once per final run.
+#
+# The test split is not used to choose search settings or checkpoints.
+
+# #####################################################################################
+# Imports
 import argparse
 import csv
 import math
@@ -41,6 +61,14 @@ from part2.models import (
 )
 
 
+# ##################################################################################### [markdown]
+# ## Search settings
+#
+# `MODEL_NAMES` and `INPUT_MODES` define which model/input combinations run.
+# Each combination uses its own `SEARCH_SPACES` entry. `sample_trial_config`
+# draws one dropout, learning rate, and batch size for each search trial.
+
+# #####################################################################################
 # The Cartesian product of these lists gives the six comparisons in PLAN2.md.
 ModelName = Literal["gcn", "sage"]
 MODEL_NAMES: tuple[ModelName, ...] = ("gcn", "sage")
@@ -129,6 +157,10 @@ SUMMARY_FIELDS = (
 )
 
 
+# ##################################################################################### [markdown]
+# ## Trial records and logging
+
+# #####################################################################################
 @dataclass(frozen=True)
 class TrialConfig:
     dropout: float
@@ -212,6 +244,8 @@ def sample_trial_config(
     input_mode: InputMode,
 ) -> TrialConfig:
     """Draw from the search space configured for this model/input pair."""
+    # Learning rates are sampled uniformly in log space; dropout is sampled
+    # in whole percentage points, and batch size is selected from its options.
     search_space = SEARCH_SPACES[(model_name, input_mode)]
     log_learning_rate = rng.uniform(
         math.log(search_space.learning_rate_min),
@@ -236,6 +270,14 @@ def _model_features(
     return None if input_mode == "embeddings" else node_features
 
 
+# ##################################################################################### [markdown]
+# ## One training epoch and evaluation
+#
+# Training batches positive training edges and samples matching negative edges.
+# The encoder always sees the fixed training-only graph. Validation/test edges
+# are scored as candidates; they are never added to message passing.
+
+# #####################################################################################
 def sample_training_negatives(
     train_edge_index: torch.Tensor,
     num_nodes: int,
@@ -369,6 +411,9 @@ def fit_trial(
 ) -> FitResult:
     """Train one configuration, selecting and saving checkpoints by validation only."""
     _set_seed(seed)
+    # The input mode determines whether the model receives learned node
+    # embeddings, Morgan/protein features, or both. `build_model` chooses GCN
+    # versus GraphSAGE and constructs that input pipeline.
     node_features = _model_features(input_mode, features.to(device))
     model = build_model(
         model_name=model_name,
@@ -390,6 +435,7 @@ def fit_trial(
     stale_checks = 0
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
 
+    # Save the best validation checkpoint; the test split is not consulted here.
     for epoch in range(1, MAX_EPOCHS + 1):
         epoch_started_at = perf_counter()
         mean_loss = train_epoch(
@@ -472,6 +518,14 @@ def fit_trial(
     )
 
 
+# ##################################################################################### [markdown]
+# ## Search phase
+#
+# For each requested split, run all configured model/input-mode combinations
+# and `TRIALS_PER_SETTING` sampled configurations. `trials.csv` records the
+# sampled settings and each trial's validation-selected checkpoint.
+
+# #####################################################################################
 def _as_model_name(value: str) -> ModelName:
     if value not in MODEL_NAMES:
         raise ValueError(f"Unknown model name in trial results: {value}.")
@@ -502,12 +556,15 @@ def run_search(
         writer = csv.DictWriter(file, fieldnames=TRIAL_FIELDS)
         writer.writeheader()
         for split in splits:
+            # Keep config sampling reproducible and independent per split.
             split_offset = 0 if split.split_name == "benchmark" else 1
             split_rng = random.Random(seed + split_offset)
             train_adj_t = train_adj_by_split[split.split_name]
             for model_name in MODEL_NAMES:
                 for input_mode in INPUT_MODES:
                     for trial in range(1, TRIALS_PER_SETTING + 1):
+                        # This is where the concrete hyperparameters for one
+                        # model/input/trial combination are chosen.
                         config = sample_trial_config(
                             split_rng, model_name, input_mode
                         )
@@ -568,6 +625,15 @@ def run_search(
     return trial_csv
 
 
+# ##################################################################################### [markdown]
+# ## Final phase
+#
+# Read the completed search table, require all expected trials, and select the
+# highest-validation-Hits@20 trial for each split/model/input-mode combination.
+# Retrain that configuration with each requested final seed; evaluate the test
+# split only after restoring the validation-selected checkpoint.
+
+# #####################################################################################
 def _best_trials(
     trial_csv: Path,
     split_names: set[str],
@@ -651,6 +717,8 @@ def run_final_evaluation(
                         batch_size=int(row["batch_size"]),
                     )
                     for seed in seeds:
+                        # The chosen trial supplies hyperparameters; this seed
+                        # supplies a fresh initialization/training run.
                         checkpoint = (
                             output_dir
                             / "final_checkpoints"
@@ -771,6 +839,16 @@ def run_final_evaluation(
     return final_csv, summary_csv
 
 
+# ##################################################################################### [markdown]
+# ## Run options and orchestration
+#
+# `_run` creates the split(s), loads features, and dispatches to either phase.
+# `main` creates a timestamped `search_run_dir` for each search, then mirrors
+# console output to its `run.log`. Search artifacts (`trials.csv` and
+# checkpoints) are written beneath that directory. Final artifacts are written
+# under the configured output directory.
+
+# #####################################################################################
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Search GCN and GraphSAGE models on OGB and random DDI splits."
@@ -833,7 +911,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     if args.phase == "final" and not 3 <= len(args.final_seeds) <= 5:
         raise SystemExit("--final-seeds must contain 3 to 5 seeds.")
 
-    # Load the official split and node features once for both protocols.
+    # 1. Start with the validated official OGB split. `make_random_split`
+    #    derives a separate protocol from its official training positives.
     benchmark = load_ogb_ddi(args.dataset_root)
     splits: list[DDISplit] = []
     if args.split in ("benchmark", "both"):
@@ -841,6 +920,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     if args.split in ("random", "both"):
         splits.append(make_random_split(benchmark, args.random_split_seed))
 
+    # 2. Load node-aligned chemistry and target-protein features once; both
+    #    split protocols and all model/input combinations reuse them.
     features, feature_stats = load_morgan_features(
         args.feature_csv, benchmark.num_nodes
     )
@@ -877,7 +958,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}", flush=True)
     target_protein_indices = target_protein_indices.to(device)
-    # Keep one sparse CSR adjacency per protocol on-device across its trials.
+    # 3. Build message-passing adjacency from each split's training edges only.
+    #    Reuse it across trials so validation/test edges cannot enter the graph.
     train_adj_by_split = {
         split.split_name: make_sparse_adjacency(
             split.train_edge_index,
@@ -889,7 +971,7 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     evaluator = Evaluator(name="ogbl-ddi")
 
     if args.phase == "search":
-        # Search never reads test scores; final evaluation is a separate phase.
+        # 4a. Sample and train trial configurations; test scores are not read.
         results = run_search(
             splits,
             train_adj_by_split,
@@ -905,6 +987,8 @@ def _run(args: argparse.Namespace, search_run_dir: Path) -> None:
     else:
         if args.trials_csv is None:
             raise RuntimeError("Final evaluation requires a trials CSV.")
+        # 4b. Select by validation from `trials.csv`, retrain with final seeds,
+        #     and evaluate test edges only after checkpoint selection.
         final_results, summary_results = run_final_evaluation(
             args.trials_csv,
             splits,
@@ -925,6 +1009,8 @@ def main() -> None:
     args = _parse_args()
     run_started_at = perf_counter()
     started_at = datetime.now()
+    # A unique directory keeps this search's CSVs, checkpoints, and log
+    # together, even when multiple runs use the same output root.
     search_run_dir = args.output_dir / started_at.strftime(
         f"search_{args.split}_seed{args.seed}_%Y%m%d_%H%M%S"
     )

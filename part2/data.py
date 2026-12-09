@@ -123,6 +123,7 @@ def make_random_split(benchmark: DDISplit, seed: int = 42) -> DDISplit:
         + benchmark.valid_edges.size(0)
         + benchmark.test_edges.size(0)
     )
+    print(f"total_official_edges = {total_official_edges}")
     train_ratio = benchmark.train_edges.size(0) / total_official_edges
     valid_ratio = benchmark.valid_edges.size(0) / total_official_edges
     train_count = int(train_ratio * positive_edges.size(0))
