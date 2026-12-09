@@ -1,0 +1,290 @@
+"""Plot hyperparameter-search logs found under ``part2/runs``."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import warnings
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+
+
+NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+TRIAL_HEADER = re.compile(r"^\s*Trial\s+(\d+)(?:/\d+)?\s*:\s*(.*?)\s*$")
+SETTING = re.compile(
+    r"(?:(?P<split>[^/\s]+)/)?"
+    r"(?P<model>gcn|sage)/(?P<input_mode>embeddings|features|both)\b",
+    re.IGNORECASE,
+)
+HYPERPARAMETERS = {
+    name: re.compile(rf"\b{name}\s*=\s*({NUMBER})", re.IGNORECASE)
+    for name in ("dropout", "learning_rate", "batch_size")
+}
+EPOCH = re.compile(
+    r"\b(?P<model>gcn|sage)/(?P<input_mode>embeddings|features|both)"
+    r"\s+epoch\s+(?P<epoch>\d+)\b",
+    re.IGNORECASE,
+)
+VALID_HITS20 = re.compile(
+    rf"\bvalid_hits(?:@|_)?20\s*=\s*({NUMBER})", re.IGNORECASE
+)
+
+
+@dataclass
+class EpochScore:
+    epoch: int
+    hits20: float
+
+
+@dataclass
+class Trial:
+    group: str
+    model: str
+    input_mode: str
+    order: int
+    dropout: float
+    learning_rate: float
+    batch_size: int
+    scores: list[EpochScore] = field(default_factory=list)
+
+    @property
+    def best_hits20(self) -> float | None:
+        if not self.scores:
+            return None
+        return max(score.hits20 for score in self.scores)
+
+
+def parse_log(log_path: Path) -> list[Trial]:
+    """Parse trial settings and validation scores from one run log."""
+    trials: list[Trial] = []
+    current: Trial | None = None
+    group_counts: dict[str, int] = {}
+
+    with log_path.open(encoding="utf-8", errors="replace") as log_file:
+        for line_number, line in enumerate(log_file, start=1):
+            header = TRIAL_HEADER.match(line)
+            if header:
+                details = header.group(2)
+                setting = SETTING.search(details)
+                dropout = HYPERPARAMETERS["dropout"].search(details)
+                learning_rate = HYPERPARAMETERS["learning_rate"].search(details)
+                batch_size = HYPERPARAMETERS["batch_size"].search(details)
+                if (
+                    setting is None
+                    or dropout is None
+                    or learning_rate is None
+                    or batch_size is None
+                ):
+                    warnings.warn(
+                        f"Skipping unrecognized trial header at "
+                        f"{log_path}:{line_number}: {line.strip()}",
+                        stacklevel=2,
+                    )
+                    current = None
+                    continue
+
+                split = setting.group("split")
+                model = setting.group("model").lower()
+                input_mode = setting.group("input_mode").lower()
+                group = "/".join(part for part in (split, model, input_mode) if part)
+                order = group_counts.get(group, 0) + 1
+                group_counts[group] = order
+                current = Trial(
+                    group=group,
+                    model=model,
+                    input_mode=input_mode,
+                    order=order,
+                    dropout=float(dropout.group(1)),
+                    learning_rate=float(learning_rate.group(1)),
+                    batch_size=int(float(batch_size.group(1))),
+                )
+                trials.append(current)
+                continue
+
+            if current is None:
+                continue
+            epoch_match = EPOCH.search(line)
+            score_match = VALID_HITS20.search(line)
+            if (
+                epoch_match is not None
+                and score_match is not None
+                and epoch_match.group("model").lower() == current.model
+                and epoch_match.group("input_mode").lower() == current.input_mode
+            ):
+                current.scores.append(
+                    EpochScore(
+                        epoch=int(epoch_match.group("epoch")),
+                        hits20=float(score_match.group(1)),
+                    )
+                )
+
+    return trials
+
+
+def plot_hyperparameters(trials: list[Trial], log_path: Path, output_path: Path) -> None:
+    """Plot trial-to-trial settings and their association with best validation score."""
+    color_map = plt.get_cmap("tab20")
+    colors = {
+        group: color_map(index % 20)
+        for index, group in enumerate(dict.fromkeys(trial.group for trial in trials))
+    }
+    parameters = (
+        ("dropout", "Dropout"),
+        ("learning_rate", "Learning rate"),
+        ("batch_size", "Batch size"),
+    )
+    figure, axes = plt.subplots(2, 3, figsize=(16, 9), constrained_layout=True)
+    figure.suptitle(f"Hyperparameter search: {log_path.parent.name}")
+
+    groups: dict[str, list[Trial]] = {}
+    for trial in trials:
+        groups.setdefault(trial.group, []).append(trial)
+
+    for column, (attribute, label) in enumerate(parameters):
+        tuning_axis = axes[0, column]
+        score_axis = axes[1, column]
+        for group, group_trials in groups.items():
+            ordered = sorted(group_trials, key=lambda trial: trial.order)
+            x_values = [trial.order for trial in ordered]
+            values = [getattr(trial, attribute) for trial in ordered]
+            color = colors[group]
+            tuning_axis.plot(
+                x_values, values, marker="o", color=color, label=group
+            )
+
+            scored_trials = [
+                trial for trial in ordered if trial.best_hits20 is not None
+            ]
+            if scored_trials:
+                score_axis.scatter(
+                    [getattr(trial, attribute) for trial in scored_trials],
+                    [trial.best_hits20 for trial in scored_trials],
+                    color=color,
+                    label=group,
+                    alpha=0.8,
+                )
+
+        tuning_axis.set_title(f"{label} over trials")
+        tuning_axis.set_xlabel("Trial order within setting")
+        tuning_axis.set_ylabel(label)
+        tuning_axis.grid(alpha=0.25)
+        if attribute == "learning_rate":
+            tuning_axis.set_yscale("log")
+        if attribute == "batch_size":
+            tuning_axis.set_yscale("log", base=2)
+
+        score_axis.set_title(f"Best validation Hits@20 vs {label.lower()}")
+        score_axis.set_xlabel(label)
+        score_axis.set_ylabel("Best validation Hits@20")
+        score_axis.grid(alpha=0.25)
+        if attribute == "learning_rate":
+            score_axis.set_xscale("log")
+        if attribute == "batch_size":
+            score_axis.set_xscale("log", base=2)
+
+    handles = [
+        Line2D([0], [0], color=color, marker="o", label=group)
+        for group, color in colors.items()
+    ]
+    if handles:
+        figure.legend(
+            handles=handles,
+            loc="outside lower center",
+            ncol=min(4, len(handles)),
+        )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(output_path, dpi=160)
+    plt.close(figure)
+
+
+def plot_learning_curves(
+    trials: list[Trial], log_path: Path, output_path: Path
+) -> None:
+    """Plot validation Hits@20 versus epoch for all trials in a run."""
+    groups = list(dict.fromkeys(trial.group for trial in trials))
+    color_map = plt.get_cmap("tab20")
+    colors = {group: color_map(index % 20) for index, group in enumerate(groups)}
+    figure, axis = plt.subplots(figsize=(12, 7), constrained_layout=True)
+    for trial in trials:
+        if not trial.scores:
+            continue
+        ordered_scores = sorted(trial.scores, key=lambda score: score.epoch)
+        axis.plot(
+            [score.epoch for score in ordered_scores],
+            [score.hits20 for score in ordered_scores],
+            color=colors[trial.group],
+            alpha=0.45,
+            linewidth=1.2,
+        )
+
+    handles = [Line2D([0], [0], color=colors[group], label=group) for group in groups]
+    if handles:
+        axis.legend(handles=handles, title="Model / input setting")
+    axis.set_title(f"Validation learning curves: {log_path.parent.name}")
+    axis.set_xlabel("Epoch")
+    axis.set_ylabel("Validation Hits@20")
+    axis.grid(alpha=0.25)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(output_path, dpi=160)
+    plt.close(figure)
+
+
+def visualize_runs(runs_dir: Path, output_dir: Path) -> int:
+    """Create two PNG graphs for every run.log found recursively."""
+    log_paths = sorted(runs_dir.glob("*/run.log"))
+    if not log_paths:
+        raise FileNotFoundError(f"No run.log files found under {runs_dir}")
+
+    plots_created = 0
+    for log_path in log_paths:
+        trials = parse_log(log_path)
+        if not trials:
+            warnings.warn(f"No recognized trials found in {log_path}", stacklevel=2)
+            continue
+
+        output_stem = log_path.parent.name
+        hyperparameter_plot = output_dir / f"{output_stem}_hyperparameters.png"
+        learning_curve_plot = output_dir / f"{output_stem}_learning_curves.png"
+        plot_hyperparameters(trials, log_path, hyperparameter_plot)
+        plot_learning_curves(trials, log_path, learning_curve_plot)
+        plots_created += 2
+        scored = sum(trial.best_hits20 is not None for trial in trials)
+        print(
+            f"{log_path}: parsed {len(trials)} trials "
+            f"({scored} with validation scores)"
+        )
+        print(f"  Wrote {hyperparameter_plot}")
+        print(f"  Wrote {learning_curve_plot}")
+
+    if plots_created == 0:
+        raise ValueError(f"No usable trials found in run logs under {runs_dir}")
+    return plots_created
+
+
+def main() -> None:
+    project_dir = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(
+        description="Plot hyperparameter search results from part2/runs/*/run.log."
+    )
+    parser.add_argument(
+        "--runs-dir",
+        type=Path,
+        default=project_dir / "part2" / "runs",
+        help="Directory containing one subdirectory per run (default: part2/runs).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=project_dir / "part2" / "runs" / "plots",
+        help="Directory for generated PNG graphs (default: part2/runs/plots).",
+    )
+    args = parser.parse_args()
+    count = visualize_runs(args.runs_dir, args.output_dir)
+    print(f"Created {count} plots in {args.output_dir}")
+
+
+if __name__ == "__main__":
+    main()
