@@ -69,7 +69,7 @@ EARLY_STOPPING_CHECKS = 3
 PREDICTION_BATCH_SIZE = 65_536
 
 DATASET_ROOT = PROJECT_ROOT / "dataset"
-FEATURE_CSV = PROJECT_ROOT / "enriched_nodes.csv"
+FEATURE_CSV = "/kaggle/input/datasets/bradentolman/enriched-nodes/enriched_nodes.csv"
 OUTPUT_DIR = PROJECT_ROOT / "runs"
 
 

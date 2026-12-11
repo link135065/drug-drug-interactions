@@ -400,7 +400,11 @@ def visualize_runs(runs_dir: Path, output_dir: Path) -> int:
         print(f"  Wrote {learning_curve_plot}")
 
     for scores_path in scores_paths:
-        count = plot_scores_by_hyperparameter(scores_path, output_dir)
+        try:
+            count = plot_scores_by_hyperparameter(scores_path, output_dir)
+        except ValueError as error:
+            warnings.warn(f"Skipping {scores_path}: {error}", stacklevel=2)
+            continue
         plots_created += count
         print(f"{scores_path}: wrote {count} metric/hyperparameter graphs")
 

@@ -1,0 +1,239 @@
+
+Run benchmark/sage-pool/embeddings latent_dim=128 seed=42 dropout=0.25 learning_rate=0.00046 batch_size=16384
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 001 loss=0.9126 valid_hits@20=0.1099 valid_hits@50=0.1357 valid_hits@100=0.1614    epoch_time=20.2s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.7861 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 002 loss=0.4930 epoch_time=18.9s
+sage-pool/embeddings epoch 003 loss=0.3902 epoch_time=19.0s
+sage-pool/embeddings epoch 004 loss=0.3426 epoch_time=19.2s
+sage-pool/embeddings epoch 005 loss=0.3092 valid_hits@20=0.1964 valid_hits@50=0.3382 valid_hits@100=0.4233    epoch_time=18.9s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9863 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 006 loss=0.2863 epoch_time=19.3s
+sage-pool/embeddings epoch 007 loss=0.2728 epoch_time=18.7s
+sage-pool/embeddings epoch 008 loss=0.2593 epoch_time=19.3s
+sage-pool/embeddings epoch 009 loss=0.2487 epoch_time=18.8s
+sage-pool/embeddings epoch 010 loss=0.2378 valid_hits@20=0.3336 valid_hits@50=0.4549 valid_hits@100=0.5335    epoch_time=19.3s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9922 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 011 loss=0.2325 epoch_time=19.0s
+sage-pool/embeddings epoch 012 loss=0.2268 epoch_time=19.4s
+sage-pool/embeddings epoch 013 loss=0.2201 epoch_time=19.1s
+sage-pool/embeddings epoch 014 loss=0.2158 epoch_time=19.5s
+sage-pool/embeddings epoch 015 loss=0.2130 valid_hits@20=0.4905 valid_hits@50=0.5769 valid_hits@100=0.6454    epoch_time=19.1s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9963 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 016 loss=0.2079 epoch_time=19.6s
+sage-pool/embeddings epoch 017 loss=0.2062 epoch_time=19.1s
+sage-pool/embeddings epoch 018 loss=0.2030 epoch_time=19.5s
+sage-pool/embeddings epoch 019 loss=0.1986 epoch_time=19.1s
+sage-pool/embeddings epoch 020 loss=0.1968 valid_hits@20=0.4906 valid_hits@50=0.5865 valid_hits@100=0.6427    epoch_time=19.5s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9964 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 021 loss=0.1964 epoch_time=19.2s
+sage-pool/embeddings epoch 022 loss=0.1939 epoch_time=19.4s
+sage-pool/embeddings epoch 023 loss=0.1912 epoch_time=19.0s
+sage-pool/embeddings epoch 024 loss=0.1876 epoch_time=19.5s
+sage-pool/embeddings epoch 025 loss=0.1874 valid_hits@20=0.4960 valid_hits@50=0.6145 valid_hits@100=0.6688    epoch_time=19.1s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9971 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 026 loss=0.1857 epoch_time=19.5s
+sage-pool/embeddings epoch 027 loss=0.1855 epoch_time=19.1s
+sage-pool/embeddings epoch 028 loss=0.1851 epoch_time=19.4s
+sage-pool/embeddings epoch 029 loss=0.1833 epoch_time=19.2s
+sage-pool/embeddings epoch 030 loss=0.1818 valid_hits@20=0.5733 valid_hits@50=0.6485 valid_hits@100=0.6901    epoch_time=19.5s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9975 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 031 loss=0.1815 epoch_time=19.1s
+sage-pool/embeddings epoch 032 loss=0.1797 epoch_time=19.5s
+sage-pool/embeddings epoch 033 loss=0.1784 epoch_time=19.0s
+sage-pool/embeddings epoch 034 loss=0.1774 epoch_time=19.7s
+sage-pool/embeddings epoch 035 loss=0.1776 valid_hits@20=0.5165 valid_hits@50=0.6204 valid_hits@100=0.6877    epoch_time=19.2s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9975 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 036 loss=0.1750 epoch_time=19.6s
+sage-pool/embeddings epoch 037 loss=0.1748 epoch_time=19.1s
+sage-pool/embeddings epoch 038 loss=0.1747 epoch_time=19.4s
+sage-pool/embeddings epoch 039 loss=0.1740 epoch_time=19.1s
+sage-pool/embeddings epoch 040 loss=0.1710 valid_hits@20=0.5460 valid_hits@50=0.6439 valid_hits@100=0.7028    epoch_time=19.5s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9978 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 041 loss=0.1706 epoch_time=19.1s
+sage-pool/embeddings epoch 042 loss=0.1710 epoch_time=19.6s
+sage-pool/embeddings epoch 043 loss=0.1704 epoch_time=19.0s
+sage-pool/embeddings epoch 044 loss=0.1692 epoch_time=19.6s
+sage-pool/embeddings epoch 045 loss=0.1684 valid_hits@20=0.5778 valid_hits@50=0.6670 valid_hits@100=0.7037    epoch_time=19.1s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9981 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 046 loss=0.1684 epoch_time=19.4s
+sage-pool/embeddings epoch 047 loss=0.1687 epoch_time=19.2s
+sage-pool/embeddings epoch 048 loss=0.1668 epoch_time=19.6s
+sage-pool/embeddings epoch 049 loss=0.1659 epoch_time=19.3s
+sage-pool/embeddings epoch 050 loss=0.1663 valid_hits@20=0.4747 valid_hits@50=0.6323 valid_hits@100=0.6895    epoch_time=19.7s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9979 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 051 loss=0.1653 epoch_time=19.0s
+sage-pool/embeddings epoch 052 loss=0.1658 epoch_time=19.6s
+sage-pool/embeddings epoch 053 loss=0.1645 epoch_time=18.9s
+sage-pool/embeddings epoch 054 loss=0.1640 epoch_time=19.5s
+sage-pool/embeddings epoch 055 loss=0.1623 valid_hits@20=0.5504 valid_hits@50=0.6726 valid_hits@100=0.7053    epoch_time=19.1s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9984 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 056 loss=0.1636 epoch_time=19.4s
+sage-pool/embeddings epoch 057 loss=0.1623 epoch_time=19.2s
+sage-pool/embeddings epoch 058 loss=0.1621 epoch_time=19.5s
+sage-pool/embeddings epoch 059 loss=0.1619 epoch_time=19.0s
+sage-pool/embeddings epoch 060 loss=0.1604 valid_hits@20=0.5797 valid_hits@50=0.6668 valid_hits@100=0.7015    epoch_time=19.6s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9984 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 061 loss=0.1619 epoch_time=19.0s
+sage-pool/embeddings epoch 062 loss=0.1607 epoch_time=19.6s
+sage-pool/embeddings epoch 063 loss=0.1600 epoch_time=19.1s
+sage-pool/embeddings epoch 064 loss=0.1604 epoch_time=19.4s
+sage-pool/embeddings epoch 065 loss=0.1588 valid_hits@20=0.5601 valid_hits@50=0.6627 valid_hits@100=0.6992    epoch_time=19.2s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9982 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 066 loss=0.1603 epoch_time=19.4s
+sage-pool/embeddings epoch 067 loss=0.1589 epoch_time=19.1s
+sage-pool/embeddings epoch 068 loss=0.1581 epoch_time=19.4s
+sage-pool/embeddings epoch 069 loss=0.1571 epoch_time=19.0s
+sage-pool/embeddings epoch 070 loss=0.1570 valid_hits@20=0.5670 valid_hits@50=0.6762 valid_hits@100=0.7106    epoch_time=19.6s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9984 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/embeddings epoch 071 loss=0.1565 epoch_time=19.0s
+sage-pool/embeddings epoch 072 loss=0.1570 epoch_time=19.5s
+sage-pool/embeddings epoch 073 loss=0.1567 epoch_time=19.0s
+sage-pool/embeddings epoch 074 loss=0.1555 epoch_time=19.4s
+sage-pool/embeddings epoch 075 loss=0.1556 valid_hits@20=0.5770 valid_hits@50=0.6835 valid_hits@100=0.7169    epoch_time=19.1s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9987 
+Completed benchmark/sage-pool/embeddings: valid_hits@20=0.5797 valid_roc_auc=0.9984 test_hits@20=0.1299 test_roc_auc=0.9984
+
+Run benchmark/sage-pool/features latent_dim=128 seed=42 dropout=0.54 learning_rate=0.00032 batch_size=16384
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/features epoch 001 loss=1.0277 valid_hits@20=0.1584 valid_hits@50=0.2079 valid_hits@100=0.2384    epoch_time=19.8s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.8381 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/features epoch 002 loss=0.6971 epoch_time=19.4s
+sage-pool/features epoch 003 loss=0.5539 epoch_time=19.8s
+sage-pool/features epoch 004 loss=0.4866 epoch_time=19.3s
+sage-pool/features epoch 005 loss=0.4476 valid_hits@20=0.0310 valid_hits@50=0.0427 valid_hits@100=0.0512    epoch_time=20.0s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.7462 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/features epoch 006 loss=0.4214 epoch_time=19.3s
+sage-pool/features epoch 007 loss=0.4003 epoch_time=19.9s
+sage-pool/features epoch 008 loss=0.3801 epoch_time=19.4s
+sage-pool/features epoch 009 loss=0.3647 epoch_time=19.8s
+sage-pool/features epoch 010 loss=0.3473 valid_hits@20=0.0119 valid_hits@50=0.0204 valid_hits@100=0.0321    epoch_time=19.6s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.8330 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/features epoch 011 loss=0.3369 epoch_time=19.7s
+sage-pool/features epoch 012 loss=0.3245 epoch_time=19.4s
+sage-pool/features epoch 013 loss=0.3153 epoch_time=19.7s
+sage-pool/features epoch 014 loss=0.3072 epoch_time=19.3s
+sage-pool/features epoch 015 loss=0.3013 valid_hits@20=0.0164 valid_hits@50=0.0285 valid_hits@100=0.0399    epoch_time=20.1s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.8856 
+Completed benchmark/sage-pool/features: valid_hits@20=0.1584 valid_roc_auc=0.8381 test_hits@20=0.0802 test_roc_auc=0.8090
+
+Run benchmark/sage-pool/both latent_dim=128 seed=42 dropout=0.38 learning_rate=0.00093 batch_size=16384
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 001 loss=0.7767 valid_hits@20=0.0806 valid_hits@50=0.1046 valid_hits@100=0.1189    epoch_time=19.5s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.8045 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 002 loss=0.4464 epoch_time=20.0s
+sage-pool/both epoch 003 loss=0.3688 epoch_time=19.4s
+sage-pool/both epoch 004 loss=0.3294 epoch_time=19.7s
+sage-pool/both epoch 005 loss=0.3013 valid_hits@20=0.1884 valid_hits@50=0.2469 valid_hits@100=0.2918    epoch_time=19.6s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9519 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 006 loss=0.2809 epoch_time=19.7s
+sage-pool/both epoch 007 loss=0.2676 epoch_time=19.5s
+sage-pool/both epoch 008 loss=0.2554 epoch_time=19.8s
+sage-pool/both epoch 009 loss=0.2456 epoch_time=19.3s
+sage-pool/both epoch 010 loss=0.2367 valid_hits@20=0.2017 valid_hits@50=0.3048 valid_hits@100=0.4061    epoch_time=20.0s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9883 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 011 loss=0.2333 epoch_time=19.3s
+sage-pool/both epoch 012 loss=0.2282 epoch_time=19.9s
+sage-pool/both epoch 013 loss=0.2232 epoch_time=19.4s
+sage-pool/both epoch 014 loss=0.2181 epoch_time=19.7s
+sage-pool/both epoch 015 loss=0.2149 valid_hits@20=0.3200 valid_hits@50=0.3997 valid_hits@100=0.4914    epoch_time=19.6s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9915 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 016 loss=0.2108 epoch_time=19.8s
+sage-pool/both epoch 017 loss=0.2097 epoch_time=19.6s
+sage-pool/both epoch 018 loss=0.2061 epoch_time=19.8s
+sage-pool/both epoch 019 loss=0.2022 epoch_time=19.3s
+sage-pool/both epoch 020 loss=0.1997 valid_hits@20=0.1940 valid_hits@50=0.3333 valid_hits@100=0.4381    epoch_time=20.0s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9942 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 021 loss=0.1996 epoch_time=19.2s
+sage-pool/both epoch 022 loss=0.1975 epoch_time=19.9s
+sage-pool/both epoch 023 loss=0.1949 epoch_time=19.4s
+sage-pool/both epoch 024 loss=0.1914 epoch_time=19.8s
+sage-pool/both epoch 025 loss=0.1917 valid_hits@20=0.2655 valid_hits@50=0.3913 valid_hits@100=0.4919    epoch_time=19.6s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9948 
+/usr/local/lib/python3.13/dist-packages/torch_geometric/utils/_scatter.py:91: UserWarning: The usage of `scatter(reduce='max')` can be accelerated via the 'torch-scatter' package, but it was not found
+  warnings.warn(
+sage-pool/both epoch 026 loss=0.1897 epoch_time=19.8s
+sage-pool/both epoch 027 loss=0.1895 epoch_time=19.5s
+sage-pool/both epoch 028 loss=0.1898 epoch_time=19.8s
+sage-pool/both epoch 029 loss=0.1877 epoch_time=19.3s
+sage-pool/both epoch 030 loss=0.1859 valid_hits@20=0.2643 valid_hits@50=0.3786 valid_hits@100=0.4726    epoch_time=20.0s 
+valid_precision@20=1.0000 valid_precision@50=1.0000 valid_precision@100=1.0000 
+valid_recall@20=0.0001 valid_recall@50=0.0004 valid_recall@100=0.0007 ROC-AUC=0.9953 
+Completed benchmark/sage-pool/both: valid_hits@20=0.3200 valid_roc_auc=0.9915 test_hits@20=0.1975 test_roc_auc=0.9932
+All validation/test scores: /kaggle/working/runs/run_sage-pool_dim128_benchmark_seed42_20261211_194114/scores.csv
+Total run time: 0:39:09

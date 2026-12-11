@@ -127,7 +127,11 @@ def visualize_runs(runs_dir: Path, output_dir: Path) -> int:
 
     plots_created = 0
     for csv_path in csv_paths:
-        trials = load_trials(csv_path)
+        try:
+            trials = load_trials(csv_path)
+        except ValueError as error:
+            warnings.warn(f"Skipping {csv_path}: {error}", stacklevel=2)
+            continue
         if not trials:
             continue
 
