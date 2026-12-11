@@ -11,7 +11,9 @@ from torch_geometric.nn import GCNConv, SAGEConv
 
 
 InputMode = Literal["embeddings", "features", "both"]
-LATENT_DIM = 128
+ModelName = Literal["gcn", "sage", "sage-mean", "sage-pool", "sage-lstm"]
+SAGEAggregation = Literal["mean", "pool", "lstm"]
+LATENT_DIM = 64
 TARGET_PROTEIN_EMBEDDING_DIM = 32
 
 
@@ -152,7 +154,7 @@ class GCNEncoder(nn.Module):
 
 
 class SAGEEncoder(nn.Module):
-    """Two GraphSAGE layers with batch normalization and dropout."""
+    """Two GraphSAGE layers with configurable neighbor aggregation."""
 
     def __init__(
         self,
@@ -163,6 +165,7 @@ class SAGEEncoder(nn.Module):
         latent_dim: int = LATENT_DIM,
         num_target_proteins: int = 0,
         target_embedding_dim: int = TARGET_PROTEIN_EMBEDDING_DIM,
+        aggregation: SAGEAggregation = "mean",
     ) -> None:
         super().__init__()
         self.node_input = NodeInput(
@@ -174,9 +177,22 @@ class SAGEEncoder(nn.Module):
             num_target_proteins=num_target_proteins,
             target_embedding_dim=target_embedding_dim,
         )
-        self.conv1 = SAGEConv(latent_dim, latent_dim)
+        # Pooling SAGE projects each neighbor, then takes a feature-wise max.
+        project_neighbors = aggregation == "pool"
+        aggregation_operator = "max" if project_neighbors else aggregation
+        self.conv1 = SAGEConv(
+            latent_dim,
+            latent_dim,
+            aggr=aggregation_operator,
+            project=project_neighbors,
+        )
         self.bn1 = nn.BatchNorm1d(latent_dim)
-        self.conv2 = SAGEConv(latent_dim, latent_dim)
+        self.conv2 = SAGEConv(
+            latent_dim,
+            latent_dim,
+            aggr=aggregation_operator,
+            project=project_neighbors,
+        )
         self.bn2 = nn.BatchNorm1d(latent_dim)
         self.dropout = dropout
 
@@ -258,6 +274,7 @@ class SAGEModel(nn.Module):
         dropout: float,
         num_target_proteins: int = 0,
         target_embedding_dim: int = TARGET_PROTEIN_EMBEDDING_DIM,
+        aggregation: SAGEAggregation = "mean",
     ) -> None:
         super().__init__()
         self.encoder = SAGEEncoder(
@@ -267,12 +284,13 @@ class SAGEModel(nn.Module):
             dropout,
             num_target_proteins=num_target_proteins,
             target_embedding_dim=target_embedding_dim,
+            aggregation=aggregation,
         )
         self.decoder = MLPDecoder(LATENT_DIM, dropout)
 
 
 def build_model(
-    model_name: Literal["gcn", "sage"],
+    model_name: ModelName,
     num_nodes: int,
     feature_dim: int,
     input_mode: InputMode,
@@ -289,7 +307,14 @@ def build_model(
             num_target_proteins,
             target_embedding_dim,
         )
-    if model_name == "sage":
+    if model_name in ("sage", "sage-mean", "sage-pool", "sage-lstm"):
+        aggregation: SAGEAggregation
+        if model_name == "sage-pool":
+            aggregation = "pool"
+        elif model_name == "sage-lstm":
+            aggregation = "lstm"
+        else:
+            aggregation = "mean"
         return SAGEModel(
             num_nodes,
             feature_dim,
@@ -297,5 +322,6 @@ def build_model(
             dropout,
             num_target_proteins,
             target_embedding_dim,
+            aggregation,
         )
     raise ValueError(f"Unknown model name: {model_name}")

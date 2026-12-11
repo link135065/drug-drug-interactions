@@ -24,19 +24,22 @@ from part2.data import (
     make_sparse_adjacency,
 )
 from part2.features import load_morgan_features, load_target_protein_indices
-from part2.hyperparameter_search import evaluate_hits
+from part2.hyperparameter_search import evaluate_hits, message_passing_graph
 from part2.models import InputMode, build_model
 
 
-TEST_FIELDS = ("test_hits20", "test_hits50", "valid_test_gap_hits20")
-ModelName = Literal["gcn", "sage"]
+TEST_FIELDS = (
+    "test_hits20",
+    "test_hits50",
+    "test_roc_auc",
+    "valid_test_gap_hits20",
+)
+ModelName = Literal["gcn", "sage", "sage-mean", "sage-pool", "sage-lstm"]
 
 
 def _as_model_name(value: str) -> ModelName:
-    if value == "gcn":
-        return "gcn"
-    if value == "sage":
-        return "sage"
+    if value in ("gcn", "sage", "sage-mean", "sage-pool", "sage-lstm"):
+        return value
     raise ValueError(f"Unknown model name {value!r}.")
 
 
@@ -85,7 +88,7 @@ class CheckpointEvaluator:
         row: dict[str, str],
         state: dict[str, object],
         run_dir: Path,
-    ) -> tuple[float, float]:
+    ) -> tuple[float, float, float]:
         model_name = _as_model_name(
             str(state.get("model") or row.get("model", ""))
         )
@@ -150,9 +153,14 @@ class CheckpointEvaluator:
         ).to(self.device)
         model.load_state_dict(state["model_state_dict"])
         node_features = None if input_mode == "embeddings" else self.features
-        return evaluate_hits(
+        scores = evaluate_hits(
             model,
-            self.adjacencies[split_key],
+            message_passing_graph(
+                model_name,
+                split,
+                self.adjacencies[split_key],
+                self.device,
+            ),
             split.test_edges,
             split.test_negatives,
             node_features,
@@ -160,6 +168,7 @@ class CheckpointEvaluator:
             self.evaluator,
             self.device,
         )
+        return scores.ogb_hits20, scores.hits_at_50, scores.roc_auc
 
 
 def _resolve_checkpoint(value: str, run_dir: Path) -> Path:
@@ -194,6 +203,7 @@ def _read_run_csv(path: Path, overwrite: bool) -> RunCsv | None:
         if overwrite
         or not row.get("test_hits20")
         or not row.get("test_hits50")
+        or not row.get("test_roc_auc")
     ]
     if not pending_indices:
         print(f"Already scored, skipping {path}.", flush=True)
@@ -372,7 +382,7 @@ def main() -> int:
             for index in run.pending_indices:
                 checkpoint = run.checkpoint_paths[index]
                 state = torch.load(checkpoint, map_location=device, weights_only=True)
-                hits20, hits50 = tester.evaluate(
+                hits20, hits50, roc_auc = tester.evaluate(
                     run.rows[index],
                     state,
                     run.path.parent,
@@ -380,12 +390,14 @@ def main() -> int:
                 valid_hits20 = float(run.rows[index]["best_valid_hits20"])
                 run.rows[index]["test_hits20"] = f"{hits20:.6f}"
                 run.rows[index]["test_hits50"] = f"{hits50:.6f}"
+                run.rows[index]["test_roc_auc"] = f"{roc_auc:.6f}"
                 run.rows[index]["valid_test_gap_hits20"] = (
                     f"{valid_hits20 - hits20:.6f}"
                 )
                 print(
                     f"{run.path.parent.name} row {index + 2}: "
-                    f"test_hits@20={hits20:.4f} test_hits@50={hits50:.4f}",
+                    f"test_hits@20={hits20:.4f} test_hits@50={hits50:.4f} "
+                    f"test_roc_auc={roc_auc:.4f}",
                     flush=True,
                 )
                 del state
