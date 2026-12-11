@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
+from ogb.linkproppred import Evaluator, LinkPropPredDataset
 from torch.nn import functional as F
 from torch_geometric.data import Data
 from torch_geometric.nn import GCNConv
@@ -158,7 +159,7 @@ def load_graph_data_with_all_enriched_data(
 class GraphNeuralNetwork(nn.Module):
     """A two-layer GCN whose dot products score candidate DDI links."""
 
-    def __init__(self, num_nodes: int, embedding_dim: int = 64, hidden_dim: int = 64, output_dim: int = 32) -> None:
+    def __init__(self, num_nodes: int, embedding_dim: int = 128, hidden_dim: int = 128, output_dim: int = 128) -> None:
         super().__init__()
         self.node_embeddings = nn.Embedding(num_nodes, embedding_dim)
         self.conv1 = GCNConv(embedding_dim, hidden_dim)
@@ -174,6 +175,31 @@ def score_edges(node_embeddings: torch.Tensor, edge_index: torch.Tensor) -> torc
     """Score each edge by the dot product of its endpoint embeddings."""
     source, target = edge_index
     return (node_embeddings[source] * node_embeddings[target]).sum(dim=-1)
+
+def score_hits_at_k(
+    positive_scores: torch.Tensor,
+    negative_scores: torch.Tensor,
+    k: int,
+) -> tuple[float, float, float]:
+    """Return Hits@k, precision@k, and recall@k for the scored candidates."""
+    if k < 1:
+        raise ValueError("k must be at least 1")
+    if positive_scores.numel() == 0:
+        raise ValueError("At least one positive score is required.")
+    if negative_scores.numel() < k:
+        raise ValueError(f"Hits@{k} requires at least {k} negatives.")
+
+    negative_threshold = torch.topk(negative_scores, k).values[-1]
+    hits_at_k = float(
+        (positive_scores > negative_threshold).float().mean().item()
+    )
+
+    candidate_scores = torch.cat((positive_scores, negative_scores))
+    top_k_indices = torch.topk(candidate_scores, k).indices
+    true_positives_at_k = int((top_k_indices < positive_scores.numel()).sum().item())
+    precision_at_k = true_positives_at_k / k
+    recall_at_k = true_positives_at_k / positive_scores.numel()
+    return hits_at_k, precision_at_k, recall_at_k
 
 
 def sample_negative_edges(
@@ -191,16 +217,15 @@ def sample_negative_edges(
     )
     return negatives[:, :count]
 
+evaluator = Evaluator(name="ogbl-ddi")
 
-def main(epochs: int = 20, seed: int = 42) -> None:
+def main(epochs: int = 100, seed: int = 42) -> None:
     if epochs < 1:
         raise ValueError("epochs must be at least 1")
     torch.manual_seed(seed)
     for data_method in (
         load_graph_data,
-        load_graph_data_with_enriched_edges,
         load_graph_data_with_enriched_nodes,
-        load_graph_data_with_all_enriched_data,
     ):
         data = data_method()
         # DDI relations are undirected; canonicalize pairs before splitting to prevent
@@ -250,18 +275,15 @@ def main(epochs: int = 20, seed: int = 42) -> None:
         model.eval()
         with torch.no_grad():
             node_embeddings = model(train_edge_index)
-            test_scores = torch.cat(
-                (
-                    score_edges(node_embeddings, test_positive),
-                    score_edges(node_embeddings, test_negative),
-                )
-            ).cpu().numpy()
+            positive_scores = score_edges(node_embeddings, test_positive).cpu()
+            negative_scores = score_edges(node_embeddings, test_negative).cpu()
         test_labels = np.concatenate(
             (
                 np.ones(test_positive.size(1), dtype=np.int64),
                 np.zeros(test_negative.size(1), dtype=np.int64),
             )
         )
+        test_scores = torch.cat((positive_scores, negative_scores)).numpy()
 
         print(f"\nGraph: {data.num_nodes:,} nodes, {num_edges:,} undirected positive edges")
         print(
@@ -272,9 +294,28 @@ def main(epochs: int = 20, seed: int = 42) -> None:
         print(f"Test average precision: {average_precision_score(test_labels, test_scores):.4f}")
 
 
+        result = evaluator.eval({
+            "y_pred_pos": positive_scores,
+            "y_pred_neg": negative_scores,
+        })
+        print(f"Test OGB Hits@20: {result['hits@20']:.4f}")
+
+        for k in (20, 50, 100):
+            hits_at_k, precision_at_k, recall_at_k = score_hits_at_k(
+                positive_scores, negative_scores, k
+            )
+            print(
+                f"Test Hits@{k}: {hits_at_k:.4f} | "
+                f"Precision@{k}: {precision_at_k:.4f} | "
+                f"Recall@{k}: {recall_at_k:.4f}"
+            )
+        print("\n \n")
+        print("-" * 80)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train and evaluate a GCN for DDI link prediction.")
-    parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs.")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of training epochs.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for the split and training.")
     arguments = parser.parse_args()
     main(epochs=arguments.epochs, seed=arguments.seed)
