@@ -1,8 +1,9 @@
-"""Plot hyperparameter-search logs found under ``part2/runs``."""
+"""Plot run logs and validation/test score CSVs under ``part2/runs``."""
 
 from __future__ import annotations
 
 import argparse
+import csv
 import re
 import warnings
 from dataclasses import dataclass, field
@@ -14,10 +15,13 @@ from matplotlib.lines import Line2D
 
 
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
-TRIAL_HEADER = re.compile(r"^\s*Trial\s+(\d+)(?:/\d+)?\s*:\s*(.*?)\s*$")
+MODEL = r"gcn|sage(?:-mean|-pool|-lstm)?"
+TRIAL_HEADER = re.compile(
+    r"^\s*(?:Trial\s+(\d+)(?:/\d+)?\s*:\s*|Run\s+)(.*?)\s*$"
+)
 SETTING = re.compile(
     r"(?:(?P<split>[^/\s]+)/)?"
-    r"(?P<model>gcn|sage)/(?P<input_mode>embeddings|features|both)\b",
+    rf"(?P<model>{MODEL})/(?P<input_mode>embeddings|features|both)\b",
     re.IGNORECASE,
 )
 HYPERPARAMETERS = {
@@ -25,7 +29,7 @@ HYPERPARAMETERS = {
     for name in ("dropout", "learning_rate", "batch_size")
 }
 EPOCH = re.compile(
-    r"\b(?P<model>gcn|sage)/(?P<input_mode>embeddings|features|both)"
+    rf"\b(?P<model>{MODEL})/(?P<input_mode>embeddings|features|both)"
     r"\s+epoch\s+(?P<epoch>\d+)\b",
     re.IGNORECASE,
 )
@@ -123,6 +127,129 @@ def parse_log(log_path: Path) -> list[Trial]:
                 )
 
     return trials
+
+
+def plot_scores_by_hyperparameter(
+    scores_path: Path, output_dir: Path
+) -> int:
+    """Write one three-axis plot for each valid/test metric in a scores CSV."""
+    required_columns = {
+        "model",
+        "input_mode",
+        "dropout",
+        "learning_rate",
+        "batch_size",
+    }
+    with scores_path.open(encoding="utf-8-sig", newline="") as csv_file:
+        reader = csv.DictReader(csv_file)
+        columns = list(reader.fieldnames or ())
+        missing_columns = required_columns - set(columns)
+        if missing_columns:
+            missing = ", ".join(sorted(missing_columns))
+            raise ValueError(f"{scores_path} is missing required columns: {missing}")
+        metric_columns = [
+            column
+            for column in columns
+            if column.startswith(("valid_", "test_"))
+            and column not in {"test_hits20", "test_hits50"}
+        ]
+        if not metric_columns:
+            raise ValueError(f"{scores_path} has no validation/test metric columns.")
+        rows = list(reader)
+
+    if not rows:
+        raise ValueError(f"{scores_path} contains no score rows.")
+
+    parsed_rows: list[dict[str, object]] = []
+    for line_number, row in enumerate(rows, start=2):
+        try:
+            model = (row["model"] or "").strip().lower()
+            input_mode = (row["input_mode"] or "").strip().lower()
+            if not model or not input_mode:
+                raise ValueError("model and input_mode must not be empty")
+            parsed_row: dict[str, object] = {
+                "model": model,
+                "input_mode": input_mode,
+                "dropout": float(row["dropout"]),
+                "learning_rate": float(row["learning_rate"]),
+                "batch_size": float(row["batch_size"]),
+            }
+            parsed_row.update(
+                {metric: float(row[metric]) for metric in metric_columns}
+            )
+            parsed_rows.append(parsed_row)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"Invalid score row at {scores_path}:{line_number}: {error}"
+            ) from error
+
+    model_names = list(dict.fromkeys(str(row["model"]) for row in parsed_rows))
+    color_map = plt.get_cmap("tab20")
+    model_colors = {
+        model: color_map(index % 20) for index, model in enumerate(model_names)
+    }
+    input_markers = {"embeddings": "o", "features": "s", "both": "^"}
+    hyperparameters = (
+        ("dropout", "Dropout"),
+        ("learning_rate", "Learning rate"),
+        ("batch_size", "Batch size"),
+    )
+    group_rows = {
+        f"{row['model']}/{row['input_mode']}": row for row in parsed_rows
+    }
+    legend_handles = [
+        Line2D(
+            [],
+            [],
+            color=model_colors[str(row["model"])],
+            marker=input_markers.get(str(row["input_mode"]), "D"),
+            linestyle="None",
+            label=group,
+        )
+        for group, row in group_rows.items()
+    ]
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for metric in metric_columns:
+        phase, metric_name = metric.split("_", maxsplit=1)
+        metric_label = f"{phase.title()} {metric_name.replace('_', ' ').title()}"
+        figure, axes = plt.subplots(
+            1, len(hyperparameters), figsize=(18, 5), constrained_layout=True
+        )
+        figure.suptitle(f"{metric_label} by hyperparameter: {scores_path.parent.name}")
+
+        for axis, (attribute, label) in zip(axes, hyperparameters):
+            for row in parsed_rows:
+                axis.scatter(
+                    [float(row[attribute])],
+                    [float(row[metric])],
+                    color=model_colors[str(row["model"])],
+                    marker=input_markers.get(str(row["input_mode"]), "D"),
+                    s=65,
+                )
+            axis.set_title(f"{metric_label} vs {label.lower()}")
+            axis.set_xlabel(label)
+            axis.set_ylabel(metric_label)
+            axis.set_ylim(0, 1.05)
+            axis.grid(alpha=0.25)
+            if attribute == "learning_rate":
+                axis.set_xscale("log")
+            elif attribute == "batch_size":
+                axis.set_xscale("log", base=2)
+
+        figure.legend(
+            handles=legend_handles,
+            loc="outside lower center",
+            ncol=min(4, len(legend_handles)),
+            title="Model / input setting",
+        )
+        output_path = output_dir / (
+            f"{scores_path.parent.name}_{metric}_by_hyperparameter.png"
+        )
+        figure.savefig(output_path, dpi=160)
+        plt.close(figure)
+
+    return len(metric_columns)
 
 
 def plot_hyperparameters(trials: list[Trial], log_path: Path, output_path: Path) -> None:
@@ -243,10 +370,13 @@ def plot_learning_curves(
 
 
 def visualize_runs(runs_dir: Path, output_dir: Path) -> int:
-    """Create two PNG graphs for every run.log found recursively."""
-    log_paths = sorted(runs_dir.glob("*/run.log"))
-    if not log_paths:
-        raise FileNotFoundError(f"No run.log files found under {runs_dir}")
+    """Plot recognized run logs and metric/hyperparameter graphs from scores CSVs."""
+    log_paths = sorted(runs_dir.rglob("run.log"))
+    scores_paths = sorted(runs_dir.rglob("scores.csv"))
+    if not log_paths and not scores_paths:
+        raise FileNotFoundError(
+            f"No run.log or scores.csv files found under {runs_dir}"
+        )
 
     plots_created = 0
     for log_path in log_paths:
@@ -269,6 +399,11 @@ def visualize_runs(runs_dir: Path, output_dir: Path) -> int:
         print(f"  Wrote {hyperparameter_plot}")
         print(f"  Wrote {learning_curve_plot}")
 
+    for scores_path in scores_paths:
+        count = plot_scores_by_hyperparameter(scores_path, output_dir)
+        plots_created += count
+        print(f"{scores_path}: wrote {count} metric/hyperparameter graphs")
+
     if plots_created == 0:
         raise ValueError(f"No usable trials found in run logs under {runs_dir}")
     return plots_created
@@ -277,7 +412,9 @@ def visualize_runs(runs_dir: Path, output_dir: Path) -> int:
 def main() -> None:
     project_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
-        description="Plot hyperparameter search results from part2/runs/*/run.log."
+        description=(
+            "Plot run logs and metric/hyperparameter graphs from scores.csv files."
+        )
     )
     parser.add_argument(
         "--runs-dir",

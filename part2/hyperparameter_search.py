@@ -64,7 +64,7 @@ from part2.models import (
 # ##################################################################################### [markdown]
 # ## Run settings
 #
-# `MODEL_NAMES` and `INPUT_MODES` define the nine model/input combinations.
+# `MODEL_NAMES` and `INPUT_MODES` define the configured model/input combinations.
 # Each combination uses one sampled configuration and the same training seed.
 
 # #####################################################################################
