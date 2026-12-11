@@ -1,1525 +1,1322 @@
-{
- "cells": [
-  {
-   "cell_type": "markdown",
-   "id": "7f459616",
-   "metadata": {},
-   "source": [
-    "# DDI model search and final evaluation\n",
-    "\n",
-    "## Run sequence\n",
-    "1. Parse run options (`main`): choose `search` or `final`, the split protocol,\n",
-    "   seeds, and input/output paths.\n",
-    "2. Load OGB's official split (`_run`). Optionally derive a notebook-style\n",
-    "   random split from the official training positives.\n",
-    "3. Load Morgan fingerprints and target-protein annotations; build and cache\n",
-    "   the train-only message-passing adjacency for each split.\n",
-    "4. In `run`, train one model for each architecture/input-mode combination\n",
-    "   with seed 42, select checkpoints using validation, and score test once.\n",
-    "5. Save all validation/test metrics, checkpoints, and the run log together.\n",
-    "\n",
-    "The test split is not used to choose search settings or checkpoints."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "458ed4d2",
-   "metadata": {},
-   "source": [
-    "from pathlib import Path\n",
-    "import sys\n",
-    "\n",
-    "for candidate in (Path.cwd(), *Path.cwd().parents):\n",
-    "    if (candidate / \"part2\" / \"hyperparameter_search.py\").is_file():\n",
-    "        PROJECT_WORKSPACE_ROOT = candidate\n",
-    "        break\n",
-    "else:\n",
-    "    raise FileNotFoundError(\"Open this notebook inside the drug-drug-interactions repository.\")\n",
-    "if str(PROJECT_WORKSPACE_ROOT) not in sys.path:\n",
-    "    sys.path.insert(0, str(PROJECT_WORKSPACE_ROOT))"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "code",
-   "id": "3142039d",
-   "metadata": {},
-   "source": [
-    "from __future__ import annotations"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "code",
-   "id": "035c3361",
-   "metadata": {},
-   "source": [
-    "# Imports\n",
-    "import argparse\n",
-    "import csv\n",
-    "import math\n",
-    "import os\n",
-    "import random\n",
-    "import subprocess\n",
-    "import sys\n",
-    "from contextlib import contextmanager\n",
-    "from statistics import fmean, stdev\n",
-    "from dataclasses import dataclass\n",
-    "from datetime import datetime, timedelta\n",
-    "from pathlib import Path\n",
-    "from time import perf_counter\n",
-    "from typing import Iterator\n",
-    "from sklearn.metrics import roc_auc_score\n",
-    "\n",
-    "import torch\n",
-    "from ogb.linkproppred import Evaluator\n",
-    "from torch.nn import functional as F\n",
-    "from torch.utils.data import DataLoader\n",
-    "\n",
-    "from part2.data import (\n",
-    "    DDISplit,\n",
-    "    PROJECT_ROOT,\n",
-    "    load_ogb_ddi,\n",
-    "    make_random_split,\n",
-    "    make_sparse_adjacency,\n",
-    "    sample_undirected_negatives,\n",
-    ")\n",
-    "from part2.features import load_morgan_features, load_target_protein_indices\n",
-    "from part2.models import (\n",
-    "    InputMode,\n",
-    "    LATENT_DIM,\n",
-    "    TARGET_PROTEIN_EMBEDDING_DIM,\n",
-    "    GCNModel,\n",
-    "    ModelName,\n",
-    "    SAGEModel,\n",
-    "    build_model,\n",
-    ")"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "60417776",
-   "metadata": {},
-   "source": [
-    "## Run settings\n",
-    "\n",
-    "`MODEL_NAMES` and `INPUT_MODES` define the configured model/input combinations.\n",
-    "Each combination uses one sampled configuration and the same training seed."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "e9df9fe4",
-   "metadata": {},
-   "source": [
-    "# MODEL_NAMES: tuple[ModelName, ...] = (\"gcn\", \"sage-mean\", \"sage-pool\")\n",
-    "MODEL_NAMES: tuple[ModelName, ...] = (\"sage-pool\",)\n",
-    "INPUT_MODES: tuple[InputMode, ...] = (\"embeddings\", \"features\", \"both\")\n",
-    "TRIALS_PER_SETTING = 1\n",
-    "RUN_SEED = 42\n",
-    "MAX_EPOCHS = 100\n",
-    "VALIDATION_INTERVAL = 5\n",
-    "EARLY_STOPPING_CHECKS = 3\n",
-    "PREDICTION_BATCH_SIZE = 65_536\n",
-    "\n",
-    "\n",
-    "@dataclass(frozen=True)\n",
-    "class SearchSpace:\n",
-    "    dropout_min: float\n",
-    "    dropout_max: float\n",
-    "    learning_rate_min: float\n",
-    "    learning_rate_max: float\n",
-    "    batch_sizes: tuple[int, ...]\n",
-    "\n",
-    "\n",
-    "SEARCH_SPACES: dict[tuple[ModelName, InputMode], SearchSpace] = {\n",
-    "    # (\"gcn\", \"embeddings\"): SearchSpace(0.20, 0.30, 0.0006, 0.0015, (32_768,)),\n",
-    "    # (\"gcn\", \"features\"): SearchSpace(0.50, 0.65, 0.0003, 0.0004, (16_384,)),\n",
-    "    # (\"gcn\", \"both\"): SearchSpace(0.10, 0.20, 0.0001, 0.0002, (65_536,)),\n",
-    "    # (\"sage-mean\", \"embeddings\"): SearchSpace(\n",
-    "    #     0.25, 0.40, 0.0002, 0.0010, (16_384,)\n",
-    "    # ),\n",
-    "    # (\"sage-mean\", \"features\"): SearchSpace(0.50, 0.75, 0.0003, 0.0015, (16_384,)),\n",
-    "    # (\"sage-mean\", \"both\"): SearchSpace(\n",
-    "    #     0.10, 0.40, 0.0003, 0.0060, (32_768,)\n",
-    "    # ),\n",
-    "    (\"sage-pool\", \"embeddings\"): SearchSpace(\n",
-    "        0.25, 0.40, 0.0004, 0.0005, (16_384,)\n",
-    "    ),\n",
-    "    (\"sage-pool\", \"features\"): SearchSpace(\n",
-    "        0.50, 0.75, 0.0003, 0.0004, (16_384,)\n",
-    "    ),\n",
-    "    (\"sage-pool\", \"both\"): SearchSpace(\n",
-    "        0.3, 0.40, 0.001, 0.0008, (16_384,)\n",
-    "    ),\n",
-    "}\n",
-    "\n",
-    "TRIAL_FIELDS = (\n",
-    "    \"split\",\n",
-    "    \"split_seed\",\n",
-    "    \"model\",\n",
-    "    \"input_mode\",\n",
-    "    \"trial\",\n",
-    "    \"seed\",\n",
-    "    \"dropout\",\n",
-    "    \"learning_rate\",\n",
-    "    \"batch_size\",\n",
-    "    \"embedding_dim\",\n",
-    "    \"target_vocab_size\",\n",
-    "    \"target_embedding_dim\",\n",
-    "    \"max_epochs\",\n",
-    "    \"best_epoch\",\n",
-    "    \"best_valid_hits20\",\n",
-    "    \"best_valid_hits50\",\n",
-    "    \"best_valid_roc_auc\",\n",
-    "    \"checkpoint\",\n",
-    ")\n",
-    "FINAL_FIELDS = (\n",
-    "    \"split\",\n",
-    "    \"split_seed\",\n",
-    "    \"model\",\n",
-    "    \"input_mode\",\n",
-    "    \"trial\",\n",
-    "    \"seed\",\n",
-    "    \"dropout\",\n",
-    "    \"learning_rate\",\n",
-    "    \"batch_size\",\n",
-    "    \"target_vocab_size\",\n",
-    "    \"target_embedding_dim\",\n",
-    "    \"best_epoch\",\n",
-    "    \"valid_hits20\",\n",
-    "    \"valid_hits50\",\n",
-    "    \"valid_roc_auc\",\n",
-    "    \"test_hits20\",\n",
-    "    \"test_hits50\",\n",
-    "    \"test_roc_auc\",\n",
-    "    \"checkpoint\",\n",
-    ")\n",
-    "SCORE_FIELDS = (\n",
-    "    \"split\",\n",
-    "    \"split_seed\",\n",
-    "    \"model\",\n",
-    "    \"input_mode\",\n",
-    "    \"trial\",\n",
-    "    \"seed\",\n",
-    "    \"dropout\",\n",
-    "    \"learning_rate\",\n",
-    "    \"batch_size\",\n",
-    "    \"embedding_dim\",\n",
-    "    \"target_vocab_size\",\n",
-    "    \"target_embedding_dim\",\n",
-    "    \"max_epochs\",\n",
-    "    \"best_epoch\",\n",
-    "    \"best_valid_hits20\",\n",
-    "    \"best_valid_hits50\",\n",
-    "    \"best_valid_roc_auc\",\n",
-    "    \"valid_ogb_hits20\",\n",
-    "    \"test_ogb_hits20\",\n",
-    "    *(\n",
-    "        f\"{split}_{metric}_at_{k}\"\n",
-    "        for split in (\"valid\", \"test\")\n",
-    "        for k in (20, 50, 100)\n",
-    "        for metric in (\"hits\", \"precision\", \"recall\")\n",
-    "    ),\n",
-    "    \"test_hits20\",\n",
-    "    \"test_hits50\",\n",
-    "    \"valid_roc_auc\",\n",
-    "    \"test_roc_auc\",\n",
-    "    \"checkpoint\",\n",
-    ")\n",
-    "SUMMARY_FIELDS = (\n",
-    "    \"split\",\n",
-    "    \"split_seed\",\n",
-    "    \"model\",\n",
-    "    \"input_mode\",\n",
-    "    \"seeds\",\n",
-    "    \"mean_valid_hits20\",\n",
-    "    \"std_valid_hits20\",\n",
-    "    \"mean_valid_hits50\",\n",
-    "    \"std_valid_hits50\",\n",
-    "    \"mean_test_hits20\",\n",
-    "    \"std_test_hits20\",\n",
-    "    \"mean_test_hits50\",\n",
-    "    \"std_test_hits50\",\n",
-    "    \"mean_valid_roc_auc\",\n",
-    "    \"std_valid_roc_auc\",\n",
-    "    \"mean_test_roc_auc\",\n",
-    "    \"std_test_roc_auc\",\n",
-    ")"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "4b4b81c6",
-   "metadata": {},
-   "source": [
-    "## Trial records and logging"
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "b3bac5bc",
-   "metadata": {},
-   "source": [
-    "@dataclass(frozen=True)\n",
-    "class TrialConfig:\n",
-    "    dropout: float\n",
-    "    learning_rate: float\n",
-    "    batch_size: int\n",
-    "\n",
-    "\n",
-    "@dataclass(frozen=True)\n",
-    "class EvaluationMetrics:\n",
-    "    ogb_hits20: float\n",
-    "    hits_at_20: float\n",
-    "    precision_at_20: float\n",
-    "    recall_at_20: float\n",
-    "    hits_at_50: float\n",
-    "    precision_at_50: float\n",
-    "    recall_at_50: float\n",
-    "    hits_at_100: float\n",
-    "    precision_at_100: float\n",
-    "    recall_at_100: float\n",
-    "    roc_auc: float\n",
-    "\n",
-    "    def as_csv_columns(self, prefix: str) -> dict[str, float]:\n",
-    "        values = {\n",
-    "            \"ogb_hits20\": self.ogb_hits20,\n",
-    "            \"hits_at_20\": self.hits_at_20,\n",
-    "            \"precision_at_20\": self.precision_at_20,\n",
-    "            \"recall_at_20\": self.recall_at_20,\n",
-    "            \"hits_at_50\": self.hits_at_50,\n",
-    "            \"precision_at_50\": self.precision_at_50,\n",
-    "            \"recall_at_50\": self.recall_at_50,\n",
-    "            \"hits_at_100\": self.hits_at_100,\n",
-    "            \"precision_at_100\": self.precision_at_100,\n",
-    "            \"recall_at_100\": self.recall_at_100,\n",
-    "            \"roc_auc\": self.roc_auc,\n",
-    "        }\n",
-    "        return {f\"{prefix}_{name}\": value for name, value in values.items()}\n",
-    "\n",
-    "\n",
-    "@dataclass(frozen=True)\n",
-    "class FitResult:\n",
-    "    best_epoch: int\n",
-    "    best_valid_hits20: float\n",
-    "    best_valid_hits50: float\n",
-    "    best_valid_roc_auc: float\n",
-    "    best_valid_metrics: EvaluationMetrics\n",
-    "    checkpoint: Path\n",
-    "\n",
-    "\n",
-    "@contextmanager\n",
-    "def _tee_output(log_path: Path) -> Iterator[None]:\n",
-    "    \"\"\"Mirror stdout/stderr, including native-library output, to a run log.\"\"\"\n",
-    "    log_path.parent.mkdir(parents=True, exist_ok=True)\n",
-    "    saved_stdout = os.dup(1)\n",
-    "    saved_stderr = os.dup(2)\n",
-    "    try:\n",
-    "        tee_process = subprocess.Popen(\n",
-    "            [\"tee\", str(log_path)],\n",
-    "            stdin=subprocess.PIPE,\n",
-    "            stdout=saved_stdout,\n",
-    "            stderr=saved_stderr,\n",
-    "        )\n",
-    "    except OSError:\n",
-    "        os.close(saved_stdout)\n",
-    "        os.close(saved_stderr)\n",
-    "        raise\n",
-    "\n",
-    "    if tee_process.stdin is None:\n",
-    "        os.close(saved_stdout)\n",
-    "        os.close(saved_stderr)\n",
-    "        raise RuntimeError(\"Failed to open the run log stream.\")\n",
-    "\n",
-    "    try:\n",
-    "        sys.stdout.flush()\n",
-    "        sys.stderr.flush()\n",
-    "        os.dup2(tee_process.stdin.fileno(), 1)\n",
-    "        os.dup2(tee_process.stdin.fileno(), 2)\n",
-    "        yield\n",
-    "    finally:\n",
-    "        try:\n",
-    "            sys.stdout.flush()\n",
-    "            sys.stderr.flush()\n",
-    "        finally:\n",
-    "            os.dup2(saved_stdout, 1)\n",
-    "            os.dup2(saved_stderr, 2)\n",
-    "            tee_process.stdin.close()\n",
-    "            return_code = tee_process.wait()\n",
-    "            os.close(saved_stdout)\n",
-    "            os.close(saved_stderr)\n",
-    "    if return_code != 0:\n",
-    "        raise RuntimeError(f\"Writing the run log failed (tee exit code {return_code}).\")\n",
-    "\n",
-    "\n",
-    "def _set_seed(seed: int) -> None:\n",
-    "    random.seed(seed)\n",
-    "    torch.manual_seed(seed)\n",
-    "    if torch.cuda.is_available():\n",
-    "        torch.cuda.manual_seed_all(seed)\n",
-    "\n",
-    "\n",
-    "def _format_elapsed(seconds: float) -> str:\n",
-    "    return str(timedelta(seconds=round(seconds)))\n",
-    "\n",
-    "\n",
-    "def _truncate_learning_rate(learning_rate: float) -> float:\n",
-    "    return (\n",
-    "        math.trunc(learning_rate * 100_000)\n",
-    "        / 100_000\n",
-    "    )\n",
-    "\n",
-    "\n",
-    "def sample_trial_config(\n",
-    "    rng: random.Random,\n",
-    "    model_name: ModelName,\n",
-    "    input_mode: InputMode,\n",
-    ") -> TrialConfig:\n",
-    "    \"\"\"Draw from the search space configured for this model/input pair.\"\"\"\n",
-    "    # Learning rates are sampled uniformly in log space; dropout is sampled\n",
-    "    # in whole percentage points, and batch size is selected from its options.\n",
-    "    search_space = SEARCH_SPACES[(model_name, input_mode)]\n",
-    "    log_learning_rate = rng.uniform(\n",
-    "        math.log(search_space.learning_rate_min),\n",
-    "        math.log(search_space.learning_rate_max),\n",
-    "    )\n",
-    "    learning_rate = _truncate_learning_rate(math.exp(log_learning_rate))\n",
-    "    dropout_hundredths = rng.randint(\n",
-    "        int(round(search_space.dropout_min * 100)),\n",
-    "        int(round(search_space.dropout_max * 100)),\n",
-    "    )\n",
-    "    return TrialConfig(\n",
-    "        dropout=dropout_hundredths / 100,\n",
-    "        learning_rate=learning_rate,\n",
-    "        batch_size=rng.choice(search_space.batch_sizes),\n",
-    "    )\n",
-    "\n",
-    "\n",
-    "def _model_features(\n",
-    "    input_mode: InputMode, node_features: torch.Tensor\n",
-    ") -> torch.Tensor | None:\n",
-    "    \"\"\"Keep chemistry out of the embedding-only baseline.\"\"\"\n",
-    "    return None if input_mode == \"embeddings\" else node_features\n",
-    "\n",
-    "\n",
-    "def message_passing_graph(\n",
-    "    model_name: ModelName,\n",
-    "    split: DDISplit,\n",
-    "    train_adj_t: torch.Tensor,\n",
-    "    device: torch.device,\n",
-    ") -> torch.Tensor:\n",
-    "    \"\"\"Use COO edges for pooling SAGE and cached CSR adjacency otherwise.\"\"\"\n",
-    "    if model_name == \"sage-pool\":\n",
-    "        return split.train_edge_index.to(device)\n",
-    "    return train_adj_t"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "5b896e28",
-   "metadata": {},
-   "source": [
-    "## One training epoch and evaluation\n",
-    "\n",
-    "Training batches positive training edges and samples matching negative edges.\n",
-    "The encoder always sees the fixed training-only graph. Validation/test edges\n",
-    "are scored as candidates; they are never added to message passing."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "ef11c4c7",
-   "metadata": {},
-   "source": [
-    "def sample_training_negatives(\n",
-    "    train_edge_index: torch.Tensor,\n",
-    "    num_nodes: int,\n",
-    "    count: int,\n",
-    ") -> torch.Tensor:\n",
-    "    \"\"\"Sample training non-edges while excluding training positives only.\"\"\"\n",
-    "    return sample_undirected_negatives(\n",
-    "        train_edge_index,\n",
-    "        num_nodes,\n",
-    "        count,\n",
-    "    )\n",
-    "\n",
-    "\n",
-    "def train_epoch(\n",
-    "    model: GCNModel | SAGEModel,\n",
-    "    split: DDISplit,\n",
-    "    train_adj_t: torch.Tensor,\n",
-    "    node_features: torch.Tensor | None,\n",
-    "    target_protein_indices: torch.Tensor,\n",
-    "    batch_size: int,\n",
-    "    optimizer: torch.optim.Optimizer,\n",
-    "    device: torch.device,\n",
-    "    loader_generator: torch.Generator,\n",
-    ") -> float:\n",
-    "    \"\"\"Train one full graph-encoder pass over positive edge batches.\"\"\"\n",
-    "    model.train()\n",
-    "    edge_loader = DataLoader(\n",
-    "        split.train_edges,\n",
-    "        batch_size=batch_size,\n",
-    "        shuffle=True,\n",
-    "        generator=loader_generator,\n",
-    "    )\n",
-    "    total_loss = 0.0\n",
-    "    num_batches = len(edge_loader)\n",
-    "\n",
-    "    for positive_batch in edge_loader:\n",
-    "        positive_batch = positive_batch.to(device)\n",
-    "        # Held-out positives are intentionally unknown to the training sampler.\n",
-    "        negative_batch = sample_training_negatives(\n",
-    "            split.train_edge_index,\n",
-    "            split.num_nodes,\n",
-    "            positive_batch.size(0),\n",
-    "        ).to(device)\n",
-    "        optimizer.zero_grad()\n",
-    "        # Encode all nodes from the fixed train-only graph, then score this batch.\n",
-    "        node_embeddings = model.encoder(\n",
-    "            train_adj_t, node_features, target_protein_indices\n",
-    "        )\n",
-    "        positive_logits = model.decoder(node_embeddings, positive_batch)\n",
-    "        negative_logits = model.decoder(node_embeddings, negative_batch)\n",
-    "        positive_loss = F.binary_cross_entropy_with_logits(\n",
-    "            positive_logits, torch.ones_like(positive_logits)\n",
-    "        )\n",
-    "        negative_loss = F.binary_cross_entropy_with_logits(\n",
-    "            negative_logits, torch.zeros_like(negative_logits)\n",
-    "        )\n",
-    "        loss = positive_loss + negative_loss\n",
-    "        if not torch.isfinite(loss).item():\n",
-    "            raise RuntimeError(\"Training produced a non-finite loss.\")\n",
-    "        loss.backward()\n",
-    "        optimizer.step()\n",
-    "        total_loss += loss.item()\n",
-    "\n",
-    "    if num_batches == 0:\n",
-    "        raise RuntimeError(\"Training split produced no batches.\")\n",
-    "    return total_loss / num_batches\n",
-    "\n",
-    "\n",
-    "@torch.no_grad()\n",
-    "def _compute_hits_at_k(\n",
-    "    positive_predictions: torch.Tensor,\n",
-    "    negative_predictions: torch.Tensor,\n",
-    "    k: int,\n",
-    ") -> tuple[float, float, float]:\n",
-    "    \"\"\"Return Hits@k, precision@k, and recall@k for the scored candidates.\"\"\"\n",
-    "    if k < 1:\n",
-    "        raise ValueError(\"k must be at least 1\")\n",
-    "    if positive_predictions.numel() == 0:\n",
-    "        raise ValueError(\"At least one positive score is required.\")\n",
-    "    if negative_predictions.numel() < k:\n",
-    "        raise ValueError(f\"Hits@{k} requires at least {k} negatives.\")\n",
-    "\n",
-    "    negative_threshold = torch.topk(negative_predictions, k).values[-1]\n",
-    "    hits_at_k = float(\n",
-    "        (positive_predictions > negative_threshold).float().mean().item()\n",
-    "    )\n",
-    "\n",
-    "    candidate_scores = torch.cat((positive_predictions, negative_predictions))\n",
-    "    top_k_indices = torch.topk(candidate_scores, k).indices\n",
-    "    true_positives_at_k = int(\n",
-    "        (top_k_indices < positive_predictions.numel()).sum().item()\n",
-    "    )\n",
-    "    precision_at_k = true_positives_at_k / k\n",
-    "    recall_at_k = true_positives_at_k / positive_predictions.numel()\n",
-    "    return hits_at_k, precision_at_k, recall_at_k\n",
-    "\n",
-    "\n",
-    "@torch.no_grad()\n",
-    "def evaluate_hits(\n",
-    "    model: GCNModel | SAGEModel,\n",
-    "    train_adj_t: torch.Tensor,\n",
-    "    positive_edges: torch.Tensor,\n",
-    "    negative_edges: torch.Tensor,\n",
-    "    node_features: torch.Tensor | None,\n",
-    "    target_protein_indices: torch.Tensor | None,\n",
-    "    evaluator: Evaluator,\n",
-    "    device: torch.device,\n",
-    ") -> EvaluationMetrics:\n",
-    "    \"\"\"Score candidates using Hits@k, precision/recall, and ROC-AUC.\"\"\"\n",
-    "    model.eval()\n",
-    "    node_embeddings = model.encoder(\n",
-    "        train_adj_t, node_features, target_protein_indices\n",
-    "    )\n",
-    "\n",
-    "    def predict(edge_pairs: torch.Tensor) -> torch.Tensor:\n",
-    "        predictions = []\n",
-    "        # Chunk candidate scoring to keep evaluation memory use bounded.\n",
-    "        for start in range(0, edge_pairs.size(0), PREDICTION_BATCH_SIZE):\n",
-    "            batch = edge_pairs[start : start + PREDICTION_BATCH_SIZE].to(device)\n",
-    "            predictions.append(model.decoder(node_embeddings, batch).cpu())\n",
-    "        return torch.cat(predictions)\n",
-    "\n",
-    "    positive_predictions = predict(positive_edges)\n",
-    "    negative_predictions = predict(negative_edges)\n",
-    "    predictions = {\n",
-    "        \"y_pred_pos\": positive_predictions,\n",
-    "        \"y_pred_neg\": negative_predictions,\n",
-    "    }\n",
-    "    ogb_hits20 = float(evaluator.eval(predictions)[\"hits@20\"])\n",
-    "    hits20, precision20, recall20 = _compute_hits_at_k(\n",
-    "        positive_predictions, negative_predictions, k=20\n",
-    "    )\n",
-    "    hits50, precision50, recall50 = _compute_hits_at_k(\n",
-    "        positive_predictions, negative_predictions, k=50\n",
-    "    )\n",
-    "    hits100, precision100, recall100 = _compute_hits_at_k(\n",
-    "        positive_predictions, negative_predictions, k=100\n",
-    "    )\n",
-    "    labels = torch.cat(\n",
-    "        (\n",
-    "            torch.ones_like(positive_predictions, dtype=torch.int64),\n",
-    "            torch.zeros_like(negative_predictions, dtype=torch.int64),\n",
-    "        )\n",
-    "    )\n",
-    "    scores = torch.cat((positive_predictions, negative_predictions))\n",
-    "    roc_auc = float(roc_auc_score(labels.numpy(), scores.numpy()))\n",
-    "\n",
-    "    return EvaluationMetrics(\n",
-    "        ogb_hits20=ogb_hits20,\n",
-    "        hits_at_20=hits20,\n",
-    "        precision_at_20=precision20,\n",
-    "        recall_at_20=recall20,\n",
-    "        hits_at_50=hits50,\n",
-    "        precision_at_50=precision50,\n",
-    "        recall_at_50=recall50,\n",
-    "        hits_at_100=hits100,\n",
-    "        precision_at_100=precision100,\n",
-    "        recall_at_100=recall100,\n",
-    "        roc_auc=roc_auc,\n",
-    "    )\n",
-    "\n",
-    "\n",
-    "def fit_trial(\n",
-    "    model_name: ModelName,\n",
-    "    input_mode: InputMode,\n",
-    "    config: TrialConfig,\n",
-    "    split: DDISplit,\n",
-    "    train_adj_t: torch.Tensor,\n",
-    "    features: torch.Tensor,\n",
-    "    target_protein_indices: torch.Tensor,\n",
-    "    target_protein_vocab: dict[str, int],\n",
-    "    evaluator: Evaluator,\n",
-    "    device: torch.device,\n",
-    "    seed: int,\n",
-    "    checkpoint: Path,\n",
-    ") -> FitResult:\n",
-    "    \"\"\"Train one configuration, selecting and saving checkpoints by validation only.\"\"\"\n",
-    "    _set_seed(seed)\n",
-    "    # The input mode determines whether the model receives learned node\n",
-    "    # embeddings, Morgan/protein features, or both. `build_model` chooses GCN\n",
-    "    # versus GraphSAGE and constructs that input pipeline.\n",
-    "    node_features = _model_features(input_mode, features.to(device))\n",
-    "    model = build_model(\n",
-    "        model_name=model_name,\n",
-    "        num_nodes=split.num_nodes,\n",
-    "        feature_dim=features.size(1),\n",
-    "        input_mode=input_mode,\n",
-    "        dropout=config.dropout,\n",
-    "        num_target_proteins=(\n",
-    "            len(target_protein_vocab) if input_mode != \"embeddings\" else 0\n",
-    "        ),\n",
-    "    ).to(device)\n",
-    "    train_graph = message_passing_graph(model_name, split, train_adj_t, device)\n",
-    "    optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate)\n",
-    "    loader_generator = torch.Generator(device=\"cpu\")\n",
-    "    loader_generator.manual_seed(seed)\n",
-    "\n",
-    "    best_valid_hits20 = float(\"-inf\")\n",
-    "    best_valid_hits50 = 0.0\n",
-    "    best_valid_roc_auc = 0.0\n",
-    "    best_valid_metrics: EvaluationMetrics | None = None\n",
-    "    best_epoch = 0\n",
-    "    stale_checks = 0\n",
-    "    checkpoint.parent.mkdir(parents=True, exist_ok=True)\n",
-    "\n",
-    "    # Save the best validation checkpoint; the test split is not consulted here.\n",
-    "    for epoch in range(1, MAX_EPOCHS + 1):\n",
-    "        epoch_started_at = perf_counter()\n",
-    "        mean_loss = train_epoch(\n",
-    "            model,\n",
-    "            split,\n",
-    "            train_graph,\n",
-    "            node_features,\n",
-    "            target_protein_indices,\n",
-    "            config.batch_size,\n",
-    "            optimizer,\n",
-    "            device,\n",
-    "            loader_generator,\n",
-    "        )\n",
-    "        should_validate = epoch == 1 or epoch % VALIDATION_INTERVAL == 0\n",
-    "        if not should_validate:\n",
-    "            print(\n",
-    "                f\"{model_name}/{input_mode} epoch {epoch:03d} \"\n",
-    "                f\"loss={mean_loss:.4f} \"\n",
-    "                f\"epoch_time={perf_counter() - epoch_started_at:.1f}s\",\n",
-    "                flush=True,\n",
-    "            )\n",
-    "            continue\n",
-    "\n",
-    "        valid_metrics = evaluate_hits(\n",
-    "            model,\n",
-    "            train_graph,\n",
-    "            split.valid_edges,\n",
-    "            split.valid_negatives,\n",
-    "            node_features,\n",
-    "            target_protein_indices,\n",
-    "            evaluator,\n",
-    "            device,\n",
-    "        )\n",
-    "        valid_hits20 = valid_metrics.ogb_hits20\n",
-    "        valid_hits50 = valid_metrics.hits_at_50\n",
-    "        valid_roc_auc = valid_metrics.roc_auc\n",
-    "        print(\n",
-    "            f\"{model_name}/{input_mode} epoch {epoch:03d} \"\n",
-    "            f\"loss={mean_loss:.4f} valid_hits@20={valid_hits20:.4f} \"\n",
-    "            f\"valid_hits@50={valid_hits50:.4f} \"\n",
-    "            f\"valid_hits@100={valid_metrics.hits_at_100:.4f}    \"\n",
-    "            f\"epoch_time={perf_counter() - epoch_started_at:.1f}s \\n\"\n",
-    "            f\"valid_precision@20={valid_metrics.precision_at_20:.4f} \"\n",
-    "            f\"valid_precision@50={valid_metrics.precision_at_50:.4f} \"\n",
-    "            f\"valid_precision@100={valid_metrics.precision_at_100:.4f} \\n\"\n",
-    "            f\"valid_recall@20={valid_metrics.recall_at_20:.4f} \"\n",
-    "            f\"valid_recall@50={valid_metrics.recall_at_50:.4f} \"\n",
-    "            f\"valid_recall@100={valid_metrics.recall_at_100:.4f} \"\n",
-    "            f\"ROC-AUC={valid_roc_auc:.4f} \",\n",
-    "            flush=True,\n",
-    "        )\n",
-    "\n",
-    "        if valid_hits20 > best_valid_hits20:\n",
-    "            best_valid_hits20 = valid_hits20\n",
-    "            best_valid_hits50 = valid_hits50\n",
-    "            best_valid_roc_auc = valid_roc_auc\n",
-    "            best_valid_metrics = valid_metrics\n",
-    "            best_epoch = epoch\n",
-    "            stale_checks = 0\n",
-    "            torch.save(\n",
-    "                {\n",
-    "                    \"model_state_dict\": model.state_dict(),\n",
-    "                    \"model\": model_name,\n",
-    "                    \"input_mode\": input_mode,\n",
-    "                    \"dropout\": config.dropout,\n",
-    "                    \"learning_rate\": config.learning_rate,\n",
-    "                    \"batch_size\": config.batch_size,\n",
-    "                    \"seed\": seed,\n",
-    "                    \"split\": split.split_name,\n",
-    "                    \"split_seed\": split.split_seed,\n",
-    "                    \"best_epoch\": best_epoch,\n",
-    "                    \"best_valid_hits20\": best_valid_hits20,\n",
-    "                    \"best_valid_hits50\": best_valid_hits50,\n",
-    "                    \"best_valid_roc_auc\": best_valid_roc_auc,\n",
-    "                    \"target_protein_vocab\": target_protein_vocab,\n",
-    "                    \"target_embedding_dim\": (\n",
-    "                        TARGET_PROTEIN_EMBEDDING_DIM\n",
-    "                        if input_mode != \"embeddings\"\n",
-    "                        else 0\n",
-    "                    ),\n",
-    "                },\n",
-    "                checkpoint,\n",
-    "            )\n",
-    "        else:\n",
-    "            # Stop after three validation checks without a new best score.\n",
-    "            stale_checks += 1\n",
-    "            if stale_checks >= EARLY_STOPPING_CHECKS:\n",
-    "                break\n",
-    "\n",
-    "    if best_epoch == 0 or best_valid_metrics is None:\n",
-    "        raise RuntimeError(\"Training completed without a validation checkpoint.\")\n",
-    "    return FitResult(\n",
-    "        best_epoch,\n",
-    "        best_valid_hits20,\n",
-    "        best_valid_hits50,\n",
-    "        best_valid_roc_auc,\n",
-    "        best_valid_metrics,\n",
-    "        checkpoint,\n",
-    "    )"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "4a9770e0",
-   "metadata": {},
-   "source": [
-    "## Optional search phase\n",
-    "\n",
-    "For each requested split, run all configured model/input-mode combinations\n",
-    "and `TRIALS_PER_SETTING` sampled configurations. `trials.csv` records the\n",
-    "sampled settings and each trial's validation-selected checkpoint."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "4d12f3f4",
-   "metadata": {},
-   "source": [
-    "def _as_model_name(value: str) -> ModelName:\n",
-    "    if value not in MODEL_NAMES:\n",
-    "        raise ValueError(f\"Unknown model name in trial results: {value}.\")\n",
-    "    return value\n",
-    "\n",
-    "\n",
-    "def _as_input_mode(value: str) -> InputMode:\n",
-    "    if value not in INPUT_MODES:\n",
-    "        raise ValueError(f\"Unknown input mode in trial results: {value}.\")\n",
-    "    return value\n",
-    "\n",
-    "\n",
-    "def run_search(\n",
-    "    splits: list[DDISplit],\n",
-    "    train_adj_by_split: dict[str, torch.Tensor],\n",
-    "    features: torch.Tensor,\n",
-    "    target_protein_indices: torch.Tensor,\n",
-    "    target_protein_vocab: dict[str, int],\n",
-    "    evaluator: Evaluator,\n",
-    "    device: torch.device,\n",
-    "    seed: int,\n",
-    "    output_dir: Path,\n",
-    ") -> Path:\n",
-    "    \"\"\"Run the configured number of trials per model/input pair.\"\"\"\n",
-    "    trial_csv = output_dir / \"trials.csv\"\n",
-    "    trial_csv.parent.mkdir(parents=True, exist_ok=True)\n",
-    "    with trial_csv.open(\"w\", newline=\"\", encoding=\"utf-8\") as file:\n",
-    "        writer = csv.DictWriter(file, fieldnames=TRIAL_FIELDS)\n",
-    "        writer.writeheader()\n",
-    "        for split in splits:\n",
-    "            # Keep config sampling reproducible and independent per split.\n",
-    "            split_offset = 0 if split.split_name == \"benchmark\" else 1\n",
-    "            split_rng = random.Random(seed + split_offset)\n",
-    "            train_adj_t = train_adj_by_split[split.split_name]\n",
-    "            for model_name in MODEL_NAMES:\n",
-    "                for input_mode in INPUT_MODES:\n",
-    "                    for trial in range(1, TRIALS_PER_SETTING + 1):\n",
-    "                        # This is where the concrete hyperparameters for one\n",
-    "                        # model/input/trial combination are chosen.\n",
-    "                        config = sample_trial_config(\n",
-    "                            split_rng, model_name, input_mode\n",
-    "                        )\n",
-    "                        checkpoint = (\n",
-    "                            output_dir\n",
-    "                            / \"checkpoints\"\n",
-    "                            / split.split_name\n",
-    "                            / f\"{model_name}_{input_mode}_trial{trial:02d}.pt\"\n",
-    "                        )\n",
-    "                        print(\n",
-    "                            f\"\\nTrial {trial}/{TRIALS_PER_SETTING}: \"\n",
-    "                            f\"{split.split_name}/{model_name}/{input_mode} \"\n",
-    "                            f\"dropout={config.dropout:.2f} \"\n",
-    "                            f\"learning_rate={config.learning_rate:.5f} \"\n",
-    "                            f\"batch_size={config.batch_size}\",\n",
-    "                            flush=True,\n",
-    "                        )\n",
-    "                        fit = fit_trial(\n",
-    "                            model_name=model_name,\n",
-    "                            input_mode=input_mode,\n",
-    "                            config=config,\n",
-    "                            split=split,\n",
-    "                            train_adj_t=train_adj_t,\n",
-    "                            features=features,\n",
-    "                            target_protein_indices=target_protein_indices,\n",
-    "                            target_protein_vocab=target_protein_vocab,\n",
-    "                            evaluator=evaluator,\n",
-    "                            device=device,\n",
-    "                            seed=seed,\n",
-    "                            checkpoint=checkpoint,\n",
-    "                        )\n",
-    "                        writer.writerow(\n",
-    "                            {\n",
-    "                                \"split\": split.split_name,\n",
-    "                                \"split_seed\": split.split_seed,\n",
-    "                                \"model\": model_name,\n",
-    "                                \"input_mode\": input_mode,\n",
-    "                                \"trial\": trial,\n",
-    "                                \"seed\": seed,\n",
-    "                                \"dropout\": config.dropout,\n",
-    "                                \"learning_rate\": f\"{config.learning_rate:.5f}\",\n",
-    "                                \"batch_size\": config.batch_size,\n",
-    "                                \"embedding_dim\": LATENT_DIM,\n",
-    "                                \"target_vocab_size\": len(target_protein_vocab),\n",
-    "                                \"target_embedding_dim\": (\n",
-    "                                    TARGET_PROTEIN_EMBEDDING_DIM\n",
-    "                                    if input_mode != \"embeddings\"\n",
-    "                                    else 0\n",
-    "                                ),\n",
-    "                                \"max_epochs\": MAX_EPOCHS,\n",
-    "                                \"best_epoch\": fit.best_epoch,\n",
-    "                                \"best_valid_hits20\": fit.best_valid_hits20,\n",
-    "                                \"best_valid_hits50\": fit.best_valid_hits50,\n",
-    "                                \"best_valid_roc_auc\": fit.best_valid_roc_auc,\n",
-    "                                \"checkpoint\": fit.checkpoint.resolve(),\n",
-    "                            },\n",
-    "                        )\n",
-    "                        file.flush()\n",
-    "    return trial_csv\n",
-    "\n",
-    "\n",
-    "def run_once(\n",
-    "    splits: list[DDISplit],\n",
-    "    train_adj_by_split: dict[str, torch.Tensor],\n",
-    "    features: torch.Tensor,\n",
-    "    target_protein_indices: torch.Tensor,\n",
-    "    target_protein_vocab: dict[str, int],\n",
-    "    evaluator: Evaluator,\n",
-    "    device: torch.device,\n",
-    "    seed: int,\n",
-    "    output_dir: Path,\n",
-    ") -> Path:\n",
-    "    \"\"\"Train and evaluate each architecture/input combination once.\"\"\"\n",
-    "    scores_csv = output_dir / \"scores.csv\"\n",
-    "    scores_csv.parent.mkdir(parents=True, exist_ok=True)\n",
-    "    rng = random.Random(seed)\n",
-    "    with scores_csv.open(\"w\", newline=\"\", encoding=\"utf-8\") as file:\n",
-    "        writer = csv.DictWriter(file, fieldnames=SCORE_FIELDS)\n",
-    "        writer.writeheader()\n",
-    "        for split in splits:\n",
-    "            train_adj_t = train_adj_by_split[split.split_name]\n",
-    "            for model_name in MODEL_NAMES:\n",
-    "                for input_mode in INPUT_MODES:\n",
-    "                    config = sample_trial_config(rng, model_name, input_mode)\n",
-    "                    checkpoint = (\n",
-    "                        output_dir\n",
-    "                        / \"checkpoints\"\n",
-    "                        / split.split_name\n",
-    "                        / f\"{model_name}_{input_mode}_seed{seed}.pt\"\n",
-    "                    )\n",
-    "                    print(\n",
-    "                        f\"\\nRun {split.split_name}/{model_name}/{input_mode} \"\n",
-    "                        f\"seed={seed} dropout={config.dropout:.2f} \"\n",
-    "                        f\"learning_rate={config.learning_rate:.5f} \"\n",
-    "                        f\"batch_size={config.batch_size}\",\n",
-    "                        flush=True,\n",
-    "                    )\n",
-    "                    fit = fit_trial(\n",
-    "                        model_name=model_name,\n",
-    "                        input_mode=input_mode,\n",
-    "                        config=config,\n",
-    "                        split=split,\n",
-    "                        train_adj_t=train_adj_t,\n",
-    "                        features=features,\n",
-    "                        target_protein_indices=target_protein_indices,\n",
-    "                        target_protein_vocab=target_protein_vocab,\n",
-    "                        evaluator=evaluator,\n",
-    "                        device=device,\n",
-    "                        seed=seed,\n",
-    "                        checkpoint=checkpoint,\n",
-    "                    )\n",
-    "                    model = build_model(\n",
-    "                        model_name=model_name,\n",
-    "                        num_nodes=split.num_nodes,\n",
-    "                        feature_dim=features.size(1),\n",
-    "                        input_mode=input_mode,\n",
-    "                        dropout=config.dropout,\n",
-    "                        num_target_proteins=(\n",
-    "                            len(target_protein_vocab)\n",
-    "                            if input_mode != \"embeddings\"\n",
-    "                            else 0\n",
-    "                        ),\n",
-    "                    ).to(device)\n",
-    "                    state = torch.load(\n",
-    "                        fit.checkpoint, map_location=device, weights_only=True\n",
-    "                    )\n",
-    "                    model.load_state_dict(state[\"model_state_dict\"])\n",
-    "                    node_features = _model_features(input_mode, features.to(device))\n",
-    "                    test_metrics = evaluate_hits(\n",
-    "                        model,\n",
-    "                        message_passing_graph(\n",
-    "                            model_name, split, train_adj_t, device\n",
-    "                        ),\n",
-    "                        split.test_edges,\n",
-    "                        split.test_negatives,\n",
-    "                        node_features,\n",
-    "                        target_protein_indices,\n",
-    "                        evaluator,\n",
-    "                        device,\n",
-    "                    )\n",
-    "                    result: dict[str, object] = {\n",
-    "                        \"split\": split.split_name,\n",
-    "                        \"split_seed\": split.split_seed,\n",
-    "                        \"model\": model_name,\n",
-    "                        \"input_mode\": input_mode,\n",
-    "                        \"trial\": 1,\n",
-    "                        \"seed\": seed,\n",
-    "                        \"dropout\": config.dropout,\n",
-    "                        \"learning_rate\": f\"{config.learning_rate:.5f}\",\n",
-    "                        \"batch_size\": config.batch_size,\n",
-    "                        \"embedding_dim\": LATENT_DIM,\n",
-    "                        \"target_vocab_size\": len(target_protein_vocab),\n",
-    "                        \"target_embedding_dim\": (\n",
-    "                            TARGET_PROTEIN_EMBEDDING_DIM\n",
-    "                            if input_mode != \"embeddings\"\n",
-    "                            else 0\n",
-    "                        ),\n",
-    "                        \"max_epochs\": MAX_EPOCHS,\n",
-    "                        \"best_epoch\": fit.best_epoch,\n",
-    "                        \"best_valid_hits20\": fit.best_valid_hits20,\n",
-    "                        \"best_valid_hits50\": fit.best_valid_hits50,\n",
-    "                        \"best_valid_roc_auc\": fit.best_valid_roc_auc,\n",
-    "                        \"test_hits20\": test_metrics.ogb_hits20,\n",
-    "                        \"test_hits50\": test_metrics.hits_at_50,\n",
-    "                        \"test_roc_auc\": test_metrics.roc_auc,\n",
-    "                        \"checkpoint\": fit.checkpoint.resolve(),\n",
-    "                    }\n",
-    "                    result.update(\n",
-    "                        fit.best_valid_metrics.as_csv_columns(\"valid\")\n",
-    "                    )\n",
-    "                    result.update(test_metrics.as_csv_columns(\"test\"))\n",
-    "                    writer.writerow(result)\n",
-    "                    file.flush()\n",
-    "                    print(\n",
-    "                        f\"Completed {split.split_name}/{model_name}/{input_mode}: \"\n",
-    "                        f\"valid_hits@20={fit.best_valid_hits20:.4f} \"\n",
-    "                        f\"valid_roc_auc={fit.best_valid_roc_auc:.4f} \"\n",
-    "                        f\"test_hits@20={test_metrics.ogb_hits20:.4f} \"\n",
-    "                        f\"test_roc_auc={test_metrics.roc_auc:.4f}\",\n",
-    "                        flush=True,\n",
-    "                    )\n",
-    "    return scores_csv"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "6e87427c",
-   "metadata": {},
-   "source": [
-    "## Final phase\n",
-    "\n",
-    "Read the completed search table, select settings by validation Hits@20, and\n",
-    "evaluate the validation-selected checkpoint on the held-out test split."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "2ff0e369",
-   "metadata": {},
-   "source": [
-    "def _best_trials(\n",
-    "    trial_csv: Path,\n",
-    "    split_names: set[str],\n",
-    ") -> dict[tuple[str, str, str], dict[str, str]]:\n",
-    "    \"\"\"Require a complete search before using validation results to choose configs.\"\"\"\n",
-    "    best: dict[tuple[str, str, str], dict[str, str]] = {}\n",
-    "    trials_by_setting: dict[tuple[str, str, str], list[dict[str, str]]] = {}\n",
-    "    with trial_csv.open(\"r\", newline=\"\", encoding=\"utf-8\") as file:\n",
-    "        for row in csv.DictReader(file):\n",
-    "            if row[\"split\"] not in split_names:\n",
-    "                continue\n",
-    "            key = (row[\"split\"], row[\"model\"], row[\"input_mode\"])\n",
-    "            trials_by_setting.setdefault(key, []).append(row)\n",
-    "            if key not in best or float(row[\"best_valid_hits20\"]) > float(\n",
-    "                best[key][\"best_valid_hits20\"]\n",
-    "            ):\n",
-    "                best[key] = row\n",
-    "    expected = {\n",
-    "        (split_name, model, mode)\n",
-    "        for split_name in split_names\n",
-    "        for model in MODEL_NAMES\n",
-    "        for mode in INPUT_MODES\n",
-    "    }\n",
-    "    if set(trials_by_setting) != expected:\n",
-    "        missing = sorted(expected - set(trials_by_setting))\n",
-    "        raise ValueError(\n",
-    "            f\"Trial results are missing split/model/input settings: {missing}.\"\n",
-    "        )\n",
-    "    expected_trial_ids = list(range(1, TRIALS_PER_SETTING + 1))\n",
-    "    for key, rows in trials_by_setting.items():\n",
-    "        trial_ids = sorted(int(row[\"trial\"]) for row in rows)\n",
-    "        if trial_ids != expected_trial_ids:\n",
-    "            raise ValueError(\n",
-    "                f\"Expected trials {expected_trial_ids} for {key}, got {trial_ids}.\"\n",
-    "            )\n",
-    "    return best\n",
-    "\n",
-    "\n",
-    "def run_final_evaluation(\n",
-    "    trial_csv: Path,\n",
-    "    splits: list[DDISplit],\n",
-    "    train_adj_by_split: dict[str, torch.Tensor],\n",
-    "    features: torch.Tensor,\n",
-    "    target_protein_indices: torch.Tensor,\n",
-    "    target_protein_vocab: dict[str, int],\n",
-    "    evaluator: Evaluator,\n",
-    "    device: torch.device,\n",
-    "    seeds: list[int],\n",
-    "    output_dir: Path,\n",
-    ") -> tuple[Path, Path]:\n",
-    "    \"\"\"Retrain each split's selected configs, then test once per final seed.\"\"\"\n",
-    "    split_names = {split.split_name for split in splits}\n",
-    "    selected_trials = _best_trials(trial_csv, split_names)\n",
-    "    final_csv = output_dir / \"final_results.csv\"\n",
-    "    summary_csv = output_dir / \"final_summary.csv\"\n",
-    "    final_csv.parent.mkdir(parents=True, exist_ok=True)\n",
-    "    grouped_results: dict[tuple[str, str, str], list[dict[str, object]]] = {}\n",
-    "\n",
-    "    with final_csv.open(\"w\", newline=\"\", encoding=\"utf-8\") as file:\n",
-    "        writer = csv.DictWriter(file, fieldnames=FINAL_FIELDS)\n",
-    "        writer.writeheader()\n",
-    "        for split in splits:\n",
-    "            train_adj_t = train_adj_by_split[split.split_name]\n",
-    "            for model_name in MODEL_NAMES:\n",
-    "                for input_mode in INPUT_MODES:\n",
-    "                    row = selected_trials[(split.split_name, model_name, input_mode)]\n",
-    "                    row_split_seed = (\n",
-    "                        int(row[\"split_seed\"]) if row[\"split_seed\"] else None\n",
-    "                    )\n",
-    "                    if row_split_seed != split.split_seed:\n",
-    "                        raise ValueError(\n",
-    "                            f\"Trial split seed {row_split_seed} does not match \"\n",
-    "                            f\"the requested {split.split_name} split seed \"\n",
-    "                            f\"{split.split_seed}.\"\n",
-    "                        )\n",
-    "                    config = TrialConfig(\n",
-    "                        dropout=float(row[\"dropout\"]),\n",
-    "                        learning_rate=_truncate_learning_rate(\n",
-    "                            float(row[\"learning_rate\"])\n",
-    "                        ),\n",
-    "                        batch_size=int(row[\"batch_size\"]),\n",
-    "                    )\n",
-    "                    for seed in seeds:\n",
-    "                        # The chosen trial supplies hyperparameters; this seed\n",
-    "                        # supplies a fresh initialization/training run.\n",
-    "                        checkpoint = (\n",
-    "                            output_dir\n",
-    "                            / \"final_checkpoints\"\n",
-    "                            / split.split_name\n",
-    "                            / f\"{model_name}_{input_mode}_seed{seed}.pt\"\n",
-    "                        )\n",
-    "                        fit = fit_trial(\n",
-    "                            model_name=model_name,\n",
-    "                            input_mode=input_mode,\n",
-    "                            config=config,\n",
-    "                            split=split,\n",
-    "                            train_adj_t=train_adj_t,\n",
-    "                            features=features,\n",
-    "                            target_protein_indices=target_protein_indices,\n",
-    "                            target_protein_vocab=target_protein_vocab,\n",
-    "                            evaluator=evaluator,\n",
-    "                            device=device,\n",
-    "                            seed=seed,\n",
-    "                            checkpoint=checkpoint,\n",
-    "                        )\n",
-    "                        model = build_model(\n",
-    "                            model_name=model_name,\n",
-    "                            num_nodes=split.num_nodes,\n",
-    "                            feature_dim=features.size(1),\n",
-    "                            input_mode=input_mode,\n",
-    "                            dropout=config.dropout,\n",
-    "                            num_target_proteins=(\n",
-    "                                len(target_protein_vocab)\n",
-    "                                if input_mode != \"embeddings\"\n",
-    "                                else 0\n",
-    "                            ),\n",
-    "                        ).to(device)\n",
-    "                        state = torch.load(\n",
-    "                            fit.checkpoint, map_location=device, weights_only=True\n",
-    "                        )\n",
-    "                        model.load_state_dict(state[\"model_state_dict\"])\n",
-    "                        node_features = _model_features(\n",
-    "                            input_mode, features.to(device)\n",
-    "                        )\n",
-    "                        test_metrics = evaluate_hits(\n",
-    "                            model,\n",
-    "                            message_passing_graph(\n",
-    "                                model_name, split, train_adj_t, device\n",
-    "                            ),\n",
-    "                            split.test_edges,\n",
-    "                            split.test_negatives,\n",
-    "                            node_features,\n",
-    "                            target_protein_indices,\n",
-    "                            evaluator,\n",
-    "                            device,\n",
-    "                        )\n",
-    "                        result = {\n",
-    "                            \"split\": split.split_name,\n",
-    "                            \"split_seed\": split.split_seed,\n",
-    "                            \"model\": model_name,\n",
-    "                            \"input_mode\": input_mode,\n",
-    "                            \"trial\": row[\"trial\"],\n",
-    "                            \"seed\": seed,\n",
-    "                            \"dropout\": config.dropout,\n",
-    "                            \"learning_rate\": f\"{config.learning_rate:.5f}\",\n",
-    "                            \"batch_size\": config.batch_size,\n",
-    "                            \"target_vocab_size\": len(target_protein_vocab),\n",
-    "                            \"target_embedding_dim\": (\n",
-    "                                TARGET_PROTEIN_EMBEDDING_DIM\n",
-    "                                if input_mode != \"embeddings\"\n",
-    "                                else 0\n",
-    "                            ),\n",
-    "                            \"best_epoch\": fit.best_epoch,\n",
-    "                            \"valid_hits20\": fit.best_valid_hits20,\n",
-    "                            \"valid_hits50\": fit.best_valid_hits50,\n",
-    "                            \"valid_roc_auc\": fit.best_valid_roc_auc,\n",
-    "                            \"test_hits20\": test_metrics.ogb_hits20,\n",
-    "                            \"test_hits50\": test_metrics.hits_at_50,\n",
-    "                            \"test_roc_auc\": test_metrics.roc_auc,\n",
-    "                            \"checkpoint\": fit.checkpoint.resolve(),\n",
-    "                        }\n",
-    "                        writer.writerow(result)\n",
-    "                        file.flush()\n",
-    "                        grouped_results.setdefault(\n",
-    "                            (split.split_name, model_name, input_mode), []\n",
-    "                        ).append(result)\n",
-    "                        print(\n",
-    "                            f\"Final {split.split_name}/{model_name}/{input_mode} \"\n",
-    "                            f\"seed={seed}: valid_hits@20={fit.best_valid_hits20:.4f} \"\n",
-    "                            f\"valid_hits@50={fit.best_valid_hits50:.4f} \"\n",
-    "                            f\"valid_roc_auc={fit.best_valid_roc_auc:.4f} \"\n",
-    "                            f\"test_hits@20={test_metrics.ogb_hits20:.4f} \"\n",
-    "                            f\"test_hits@50={test_metrics.hits_at_50:.4f} \"\n",
-    "                            f\"test_roc_auc={test_metrics.roc_auc:.4f}\",\n",
-    "                            flush=True,\n",
-    "                        )\n",
-    "\n",
-    "    with summary_csv.open(\"w\", newline=\"\", encoding=\"utf-8\") as file:\n",
-    "        writer = csv.DictWriter(file, fieldnames=SUMMARY_FIELDS)\n",
-    "        writer.writeheader()\n",
-    "        for (split_name, model_name, input_mode), results in sorted(\n",
-    "            grouped_results.items()\n",
-    "        ):\n",
-    "            valid_scores = [float(row[\"valid_hits20\"]) for row in results]\n",
-    "            valid_hits50_scores = [\n",
-    "                float(row[\"valid_hits50\"]) for row in results\n",
-    "            ]\n",
-    "            test_scores = [float(row[\"test_hits20\"]) for row in results]\n",
-    "            test_hits50_scores = [\n",
-    "                float(row[\"test_hits50\"]) for row in results\n",
-    "            ]\n",
-    "            valid_roc_auc_scores = [\n",
-    "                float(row[\"valid_roc_auc\"]) for row in results\n",
-    "            ]\n",
-    "            test_roc_auc_scores = [\n",
-    "                float(row[\"test_roc_auc\"]) for row in results\n",
-    "            ]\n",
-    "            writer.writerow(\n",
-    "                {\n",
-    "                    \"split\": split_name,\n",
-    "                    \"split_seed\": results[0][\"split_seed\"],\n",
-    "                    \"model\": model_name,\n",
-    "                    \"input_mode\": input_mode,\n",
-    "                    \"seeds\": \",\".join(str(seed) for seed in seeds),\n",
-    "                    \"mean_valid_hits20\": fmean(valid_scores),\n",
-    "                    \"std_valid_hits20\": (\n",
-    "                        stdev(valid_scores) if len(valid_scores) > 1 else 0.0\n",
-    "                    ),\n",
-    "                    \"mean_valid_hits50\": fmean(valid_hits50_scores),\n",
-    "                    \"std_valid_hits50\": (\n",
-    "                        stdev(valid_hits50_scores)\n",
-    "                        if len(valid_hits50_scores) > 1\n",
-    "                        else 0.0\n",
-    "                    ),\n",
-    "                    \"mean_test_hits20\": fmean(test_scores),\n",
-    "                    \"std_test_hits20\": (\n",
-    "                        stdev(test_scores) if len(test_scores) > 1 else 0.0\n",
-    "                    ),\n",
-    "                    \"mean_test_hits50\": fmean(test_hits50_scores),\n",
-    "                    \"std_test_hits50\": (\n",
-    "                        stdev(test_hits50_scores)\n",
-    "                        if len(test_hits50_scores) > 1\n",
-    "                        else 0.0\n",
-    "                    ),\n",
-    "                    \"mean_valid_roc_auc\": fmean(valid_roc_auc_scores),\n",
-    "                    \"std_valid_roc_auc\": (\n",
-    "                        stdev(valid_roc_auc_scores)\n",
-    "                        if len(valid_roc_auc_scores) > 1\n",
-    "                        else 0.0\n",
-    "                    ),\n",
-    "                    \"mean_test_roc_auc\": fmean(test_roc_auc_scores),\n",
-    "                    \"std_test_roc_auc\": (\n",
-    "                        stdev(test_roc_auc_scores)\n",
-    "                        if len(test_roc_auc_scores) > 1\n",
-    "                        else 0.0\n",
-    "                    ),\n",
-    "                }\n",
-    "            )\n",
-    "    return final_csv, summary_csv"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "b2389b4d",
-   "metadata": {},
-   "source": [
-    "## Run options and orchestration\n",
-    "\n",
-    "`_run` creates the split(s), loads features, and dispatches to the selected\n",
-    "phase. `main` creates a timestamped run directory and mirrors console output\n",
-    "to `run.log`; the default run writes `scores.csv` and checkpoints beside it."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "41a25b1e",
-   "metadata": {},
-   "source": [
-    "def _parse_args() -> argparse.Namespace:\n",
-    "    parser = argparse.ArgumentParser(\n",
-    "        description=(\n",
-    "            \"Run GCN, mean-GraphSAGE, and pooling-GraphSAGE once per input mode.\"\n",
-    "        )\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--phase\",\n",
-    "        choices=(\"run\", \"search\", \"final\"),\n",
-    "        default=\"run\",\n",
-    "        help=\"Run all nine settings once, search trials, or evaluate search results.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--split\",\n",
-    "        choices=(\"both\", \"benchmark\", \"random\"),\n",
-    "        default=\"benchmark\",\n",
-    "        help=\"Split protocol(s) to run or evaluate.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--seed\",\n",
-    "        type=int,\n",
-    "        choices=(RUN_SEED,),\n",
-    "        default=RUN_SEED,\n",
-    "        help=\"Training seed (fixed at 42).\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--random-split-seed\",\n",
-    "        type=int,\n",
-    "        default=RUN_SEED,\n",
-    "        help=\"Seed used to reproduce the notebook-style random split.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--dataset-root\",\n",
-    "        type=Path,\n",
-    "        default=PROJECT_ROOT / \"dataset\",\n",
-    "        help=\"Directory containing the OGB dataset.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--feature-csv\",\n",
-    "        type=Path,\n",
-    "        default=PROJECT_ROOT / \"enriched_nodes.csv\",\n",
-    "        help=\"Node-ID-aligned CSV containing SMILES fields.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--output-dir\",\n",
-    "        type=Path,\n",
-    "        default=PROJECT_ROOT / \"part2\" / \"runs\",\n",
-    "        help=\"Directory for CSV results and checkpoints.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--trials-csv\",\n",
-    "        type=Path,\n",
-    "        help=\"Required for --phase final: path to completed search trials.csv.\",\n",
-    "    )\n",
-    "    parser.add_argument(\n",
-    "        \"--log-file\",\n",
-    "        type=Path,\n",
-    "        help=\"Path for a copy of terminal output (defaults to a timestamped log).\",\n",
-    "    )\n",
-    "    return parser.parse_args()\n",
-    "\n",
-    "\n",
-    "def _run(args: argparse.Namespace, run_dir: Path) -> None:\n",
-    "    if args.phase == \"final\" and args.trials_csv is None:\n",
-    "        raise SystemExit(\"--trials-csv is required for --phase final.\")\n",
-    "\n",
-    "    # 1. Start with the validated official OGB split. `make_random_split`\n",
-    "    #    derives a separate protocol from its official training positives.\n",
-    "    benchmark = load_ogb_ddi(args.dataset_root)\n",
-    "    splits: list[DDISplit] = []\n",
-    "    if args.split in (\"benchmark\", \"both\"):\n",
-    "        splits.append(benchmark)\n",
-    "    if args.split in (\"random\", \"both\"):\n",
-    "        splits.append(make_random_split(benchmark, args.random_split_seed))\n",
-    "\n",
-    "    # 2. Load node-aligned chemistry and target-protein features once; both\n",
-    "    #    split protocols and all model/input combinations reuse them.\n",
-    "    features, feature_stats = load_morgan_features(\n",
-    "        args.feature_csv, benchmark.num_nodes\n",
-    "    )\n",
-    "    target_protein_indices, target_protein_vocab, target_stats = (\n",
-    "        load_target_protein_indices(args.feature_csv, benchmark.num_nodes)\n",
-    "    )\n",
-    "    print(\n",
-    "        f\"Loaded {benchmark.num_nodes} nodes; Morgan fingerprints: \"\n",
-    "        f\"{feature_stats.smiles_available} available, \"\n",
-    "        f\"{feature_stats.smiles_missing} missing, \"\n",
-    "        f\"{feature_stats.smiles_invalid} invalid.\",\n",
-    "        flush=True,\n",
-    "    )\n",
-    "    print(\n",
-    "        f\"Target proteins: {target_stats.annotated_nodes} annotated nodes, \"\n",
-    "        f\"{target_stats.unique_target_proteins} unique IDs, \"\n",
-    "        f\"up to {target_stats.max_targets_per_node} IDs per node.\",\n",
-    "        flush=True,\n",
-    "    )\n",
-    "    for split in splits:\n",
-    "        split_seed = (\n",
-    "            f\" seed={split.split_seed}\" if split.split_seed is not None else \"\"\n",
-    "        )\n",
-    "        print(\n",
-    "            f\"{split.split_name.title()} split{split_seed}: \"\n",
-    "            f\"{split.train_edges.size(0)} train positives, \"\n",
-    "            f\"{split.valid_edges.size(0)} validation positives/\"\n",
-    "            f\"{split.valid_negatives.size(0)} negatives, \"\n",
-    "            f\"{split.test_edges.size(0)} test positives/\"\n",
-    "            f\"{split.test_negatives.size(0)} negatives.\",\n",
-    "            flush=True,\n",
-    "        )\n",
-    "\n",
-    "    device = torch.device(\"cuda\" if torch.cuda.is_available() else \"cpu\")\n",
-    "    print(f\"Device: {device}\", flush=True)\n",
-    "    target_protein_indices = target_protein_indices.to(device)\n",
-    "    # 3. Build message-passing adjacency from each split's training edges only.\n",
-    "    #    Reuse it across trials so validation/test edges cannot enter the graph.\n",
-    "    train_adj_by_split = {\n",
-    "        split.split_name: make_sparse_adjacency(\n",
-    "            split.train_edge_index,\n",
-    "            split.num_nodes,\n",
-    "            device,\n",
-    "        )\n",
-    "        for split in splits\n",
-    "    }\n",
-    "    evaluator = Evaluator(name=\"ogbl-ddi\")\n",
-    "\n",
-    "    if args.phase == \"run\":\n",
-    "        results = run_once(\n",
-    "            splits,\n",
-    "            train_adj_by_split,\n",
-    "            features,\n",
-    "            target_protein_indices,\n",
-    "            target_protein_vocab,\n",
-    "            evaluator,\n",
-    "            device,\n",
-    "            args.seed,\n",
-    "            run_dir,\n",
-    "        )\n",
-    "        print(f\"All validation/test scores: {results.resolve()}\", flush=True)\n",
-    "    elif args.phase == \"search\":\n",
-    "        # 4a. Sample and train trial configurations; test scores are not read.\n",
-    "        results = run_search(\n",
-    "            splits,\n",
-    "            train_adj_by_split,\n",
-    "            features,\n",
-    "            target_protein_indices,\n",
-    "            target_protein_vocab,\n",
-    "            evaluator,\n",
-    "            device,\n",
-    "            args.seed,\n",
-    "            run_dir,\n",
-    "        )\n",
-    "        print(f\"Search results: {results.resolve()}\", flush=True)\n",
-    "    else:\n",
-    "        if args.trials_csv is None:\n",
-    "            raise RuntimeError(\"Final evaluation requires a trials CSV.\")\n",
-    "        # 4b. Select by validation from `trials.csv`, retrain with final seeds,\n",
-    "        #     and evaluate test edges only after checkpoint selection.\n",
-    "        final_results, summary_results = run_final_evaluation(\n",
-    "            args.trials_csv,\n",
-    "            splits,\n",
-    "            train_adj_by_split,\n",
-    "            features,\n",
-    "            target_protein_indices,\n",
-    "            target_protein_vocab,\n",
-    "            evaluator,\n",
-    "            device,\n",
-    "            [args.seed],\n",
-    "            args.output_dir,\n",
-    "        )\n",
-    "        print(f\"Final results: {final_results.resolve()}\", flush=True)\n",
-    "        print(f\"Final summary: {summary_results.resolve()}\", flush=True)\n",
-    "\n",
-    "\n",
-    "def main() -> None:\n",
-    "    args = _parse_args()\n",
-    "    run_started_at = perf_counter()\n",
-    "    started_at = datetime.now()\n",
-    "    # A unique directory keeps this search's CSVs, checkpoints, and log\n",
-    "    # together, even when multiple runs use the same output root.\n",
-    "    run_dir_prefix = \"search\" if args.phase == \"search\" else \"run\"\n",
-    "    run_dir = args.output_dir / started_at.strftime(\n",
-    "        f\"{run_dir_prefix}_{args.split}_seed{args.seed}_%Y%m%d_%H%M%S\"\n",
-    "    )\n",
-    "    if args.log_file is not None:\n",
-    "        log_path = args.log_file\n",
-    "    elif args.phase != \"final\":\n",
-    "        log_path = run_dir / \"run.log\"\n",
-    "    else:\n",
-    "        log_path = args.output_dir / \"logs\" / started_at.strftime(\n",
-    "            f\"final_seed{args.seed}_%Y%m%d_%H%M%S.log\"\n",
-    "        )\n",
-    "\n",
-    "    with _tee_output(log_path):\n",
-    "        print(f\"Saving terminal output to: {log_path.resolve()}\", flush=True)\n",
-    "        try:\n",
-    "            _run(args, run_dir)\n",
-    "        finally:\n",
-    "            print(\n",
-    "                f\"Total run time: {_format_elapsed(perf_counter() - run_started_at)}\",\n",
-    "                flush=True,\n",
-    "            )\n",
-    "\n"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "markdown",
-   "id": "7e339ad6",
-   "metadata": {},
-   "source": [
-    "## Notebook run\n",
-    "\n",
-    "Edit `NOTEBOOK_ARGUMENTS` before running the final cell. The defaults run the benchmark workflow with seed 42. Supported phases are `run`, `search`, and `final`; `final` also needs `--trials-csv`. Running the final cell starts model training and writes results, checkpoints, and a log under `part2/runs/`."
-   ]
-  },
-  {
-   "cell_type": "code",
-   "id": "f07b69eb",
-   "metadata": {},
-   "source": [
-    "NOTEBOOK_ARGUMENTS = [\"--phase\", \"run\", \"--split\", \"benchmark\", \"--seed\", str(RUN_SEED)]"
-   ],
-   "execution_count": null,
-   "outputs": []
-  },
-  {
-   "cell_type": "code",
-   "id": "cede686b",
-   "metadata": {},
-   "source": [
-    "_original_argv = sys.argv\n",
-    "try:\n",
-    "    sys.argv = [\"hyperparameter_search.py\", *NOTEBOOK_ARGUMENTS]\n",
-    "    main()\n",
-    "finally:\n",
-    "    sys.argv = _original_argv"
-   ],
-   "execution_count": null,
-   "outputs": []
-  }
- ],
- "metadata": {
-  "kernelspec": {
-   "display_name": "Python 3",
-   "language": "python",
-   "name": "python3"
-  },
-  "language_info": {
-   "name": "python",
-   "version": "3.12"
-  }
- },
- "nbformat": 4,
- "nbformat_minor": 5
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# 1. Copy dataset files into /kaggle/working and switch directory
+DATASET_INPUT_DIR = Path("/kaggle/input/YOUR_DATASET_NAME")
+WORKING_DIR = Path("/kaggle/working")
+
+if DATASET_INPUT_DIR.exists():
+    WORKING_DIR.mkdir(parents=True, exist_ok=True)
+    for src in DATASET_INPUT_DIR.iterdir():
+        dst = WORKING_DIR / src.name
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+
+if WORKING_DIR.exists():
+    os.chdir(WORKING_DIR)
+
+# 2. Install required packages if missing
+subprocess.check_call(
+    [sys.executable, "-m", "pip", "install", "-q", "ogb", "rdkit", "torch_geometric"]
+)
+
+import csv
+import math
+import random
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from time import perf_counter
+from typing import Any, Iterator, Literal
+
+import numpy as np
+import torch
+from ogb.linkproppred import Evaluator, LinkPropPredDataset
+from rdkit import Chem
+from rdkit.Chem import rdFingerprintGenerator
+from sklearn.metrics import roc_auc_score
+from torch import nn
+from torch.nn import functional as F
+from torch.utils.data import DataLoader
+from torch_geometric.nn import SAGEConv
+from torch_geometric.utils import negative_sampling, to_undirected
+
+
+PROJECT_ROOT = Path.cwd()
+
+
+# -------------------------------------------------------------------------------------
+# Run Configuration (edit directly)
+# -------------------------------------------------------------------------------------
+SplitName = Literal["benchmark", "random"]
+InputMode = Literal["embeddings", "features", "both"]
+
+SPLIT_MODE: Literal["benchmark", "random", "both"] = "benchmark"
+INPUT_MODES: tuple[InputMode, ...] = ("embeddings", "features", "both")
+RUN_SEED = 42
+RANDOM_SPLIT_SEED = 42
+
+LATENT_DIM = 128
+TARGET_PROTEIN_EMBEDDING_DIM = 32
+MAX_EPOCHS = 100
+VALIDATION_INTERVAL = 5
+EARLY_STOPPING_CHECKS = 3
+PREDICTION_BATCH_SIZE = 65_536
+
+DATASET_ROOT = PROJECT_ROOT / "dataset"
+FEATURE_CSV = PROJECT_ROOT / "enriched_nodes.csv"
+OUTPUT_DIR = PROJECT_ROOT / "runs"
+
+
+@dataclass(frozen=True)
+class SearchSpace:
+    dropout_min: float
+    dropout_max: float
+    learning_rate_min: float
+    learning_rate_max: float
+    batch_sizes: tuple[int, ...]
+
+
+SEARCH_SPACES: dict[InputMode, SearchSpace] = {
+    "embeddings": SearchSpace(0.25, 0.40, 0.0004, 0.0005, (16_384,)),
+    "features": SearchSpace(0.50, 0.75, 0.0003, 0.0004, (16_384,)),
+    "both": SearchSpace(0.30, 0.40, 0.0008, 0.0010, (16_384,)),
 }
+
+
+# -------------------------------------------------------------------------------------
+# 1. Data Loading & Split Construction
+# -------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class DDISplit:
+    num_nodes: int
+    train_edges: torch.Tensor
+    train_edge_index: torch.Tensor
+    valid_edges: torch.Tensor
+    valid_negatives: torch.Tensor
+    test_edges: torch.Tensor
+    test_negatives: torch.Tensor
+    split_name: SplitName
+    split_seed: int | None
+
+
+def _edge_pairs(value: Any, name: str) -> torch.Tensor:
+    edges = torch.as_tensor(value, dtype=torch.long, device="cpu")
+    if edges.ndim != 2 or edges.size(1) != 2:
+        raise ValueError(f"{name} must have shape [num_edges, 2], got {tuple(edges.shape)}.")
+    if edges.numel() and (edges < 0).any():
+        raise ValueError(f"{name} contains a negative node ID.")
+    return edges.contiguous()
+
+
+def _pair_keys(edges: torch.Tensor, num_nodes: int) -> torch.Tensor:
+    lower = torch.minimum(edges[:, 0], edges[:, 1])
+    upper = torch.maximum(edges[:, 0], edges[:, 1])
+    return lower * num_nodes + upper
+
+
+def _require_disjoint(
+    left: torch.Tensor,
+    right: torch.Tensor,
+    left_name: str,
+    right_name: str,
+) -> None:
+    if torch.isin(left, right).any().item():
+        raise ValueError(f"{left_name} and {right_name} contain the same undirected edge.")
+
+
+def sample_undirected_negatives(
+    excluded_edge_index: torch.Tensor,
+    num_nodes: int,
+    count: int,
+) -> torch.Tensor:
+    if count < 0:
+        raise ValueError(f"Negative sample count cannot be negative: {count}.")
+    excluded_edge_index = excluded_edge_index.cpu()
+    if excluded_edge_index.ndim != 2 or excluded_edge_index.size(0) != 2:
+        raise ValueError("excluded_edge_index must have shape [2, num_edges].")
+
+    requested_count = count + count % 2
+    sampled = negative_sampling(
+        edge_index=excluded_edge_index,
+        num_nodes=num_nodes,
+        num_neg_samples=requested_count,
+        force_undirected=True,
+    )
+    negatives = sampled[:, :count].t().contiguous()
+    if negatives.size(0) != count:
+        raise RuntimeError(
+            f"Requested {count} negatives but sampled {negatives.size(0)}."
+        )
+    if count and (negatives[:, 0] == negatives[:, 1]).any().item():
+        raise RuntimeError("Negative sampler returned a self-pair.")
+    return negatives
+
+
+def make_random_split(benchmark: DDISplit, seed: int = 42) -> DDISplit:
+    if benchmark.split_name != "benchmark":
+        raise ValueError("The random split must be built from the official OGB split.")
+
+    positive_edges = torch.unique(
+        torch.sort(benchmark.train_edge_index.cpu(), dim=0).values.t(),
+        dim=0,
+    )
+    total_official_edges = (
+        benchmark.train_edges.size(0)
+        + benchmark.valid_edges.size(0)
+        + benchmark.test_edges.size(0)
+    )
+    train_ratio = benchmark.train_edges.size(0) / total_official_edges
+    valid_ratio = benchmark.valid_edges.size(0) / total_official_edges
+    train_count = int(train_ratio * positive_edges.size(0))
+    valid_count = int(valid_ratio * positive_edges.size(0))
+    test_count = positive_edges.size(0) - train_count - valid_count
+
+    python_rng_state = random.getstate()
+    try:
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed)
+            random.seed(seed)
+            permutation = torch.randperm(positive_edges.size(0))
+            train_edges = positive_edges[permutation[:train_count]].contiguous()
+            valid_edges = positive_edges[
+                permutation[train_count : train_count + valid_count]
+            ].contiguous()
+            test_edges = positive_edges[
+                permutation[train_count + valid_count :]
+            ].contiguous()
+            valid_negatives = sample_undirected_negatives(
+                benchmark.train_edge_index,
+                benchmark.num_nodes,
+                valid_count,
+            )
+            test_negatives = sample_undirected_negatives(
+                benchmark.train_edge_index,
+                benchmark.num_nodes,
+                test_count,
+            )
+    finally:
+        random.setstate(python_rng_state)
+
+    train_keys = _pair_keys(train_edges, benchmark.num_nodes)
+    valid_keys = _pair_keys(valid_edges, benchmark.num_nodes)
+    test_keys = _pair_keys(test_edges, benchmark.num_nodes)
+    all_known_keys = _pair_keys(
+        benchmark.train_edge_index.t().contiguous(), benchmark.num_nodes
+    )
+    _require_disjoint(train_keys, valid_keys, "random training", "validation")
+    _require_disjoint(train_keys, test_keys, "random training", "test")
+    _require_disjoint(valid_keys, test_keys, "random validation", "test")
+    _require_disjoint(
+        _pair_keys(valid_negatives, benchmark.num_nodes),
+        all_known_keys,
+        "random validation negatives",
+        "known positives",
+    )
+    _require_disjoint(
+        _pair_keys(test_negatives, benchmark.num_nodes),
+        all_known_keys,
+        "random test negatives",
+        "known positives",
+    )
+
+    return DDISplit(
+        num_nodes=benchmark.num_nodes,
+        train_edges=train_edges,
+        train_edge_index=to_undirected(
+            train_edges.t().contiguous(), num_nodes=benchmark.num_nodes
+        ),
+        valid_edges=valid_edges,
+        valid_negatives=valid_negatives,
+        test_edges=test_edges,
+        test_negatives=test_negatives,
+        split_name="random",
+        split_seed=seed,
+    )
+
+
+def load_ogb_ddi(dataset_root: str | Path = DATASET_ROOT) -> DDISplit:
+    dataset_root = Path(dataset_root)
+    original_torch_load = torch.load
+
+    def load_trusted_ogb_pickle(*args: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("weights_only", False)
+        return original_torch_load(*args, **kwargs)
+
+    setattr(torch, "load", load_trusted_ogb_pickle)
+    try:
+        dataset = LinkPropPredDataset(name="ogbl-ddi", root=str(dataset_root))
+        graph = dataset[0]
+        split = dataset.get_edge_split()
+    finally:
+        setattr(torch, "load", original_torch_load)
+
+    num_nodes = int(graph["num_nodes"])
+    if num_nodes < 1:
+        raise ValueError(f"Expected a positive node count, got {num_nodes}.")
+
+    train_edges = _edge_pairs(split["train"]["edge"], "train edges")
+    valid_edges = _edge_pairs(split["valid"]["edge"], "validation edges")
+    valid_negatives = _edge_pairs(
+        split["valid"]["edge_neg"], "validation negative edges"
+    )
+    test_edges = _edge_pairs(split["test"]["edge"], "test edges")
+    test_negatives = _edge_pairs(split["test"]["edge_neg"], "test negative edges")
+
+    for name, edges in (
+        ("train", train_edges),
+        ("validation", valid_edges),
+        ("validation negatives", valid_negatives),
+        ("test", test_edges),
+        ("test negatives", test_negatives),
+    ):
+        if edges.numel() and edges.max().item() >= num_nodes:
+            raise ValueError(f"{name} contains a node ID outside [0, {num_nodes}).")
+        if edges.numel() and (edges[:, 0] == edges[:, 1]).any().item():
+            raise ValueError(f"{name} contains a self-pair.")
+
+    train_keys = _pair_keys(train_edges, num_nodes)
+    valid_keys = _pair_keys(valid_edges, num_nodes)
+    test_keys = _pair_keys(test_edges, num_nodes)
+    valid_negative_keys = _pair_keys(valid_negatives, num_nodes)
+    test_negative_keys = _pair_keys(test_negatives, num_nodes)
+
+    if torch.unique(train_keys).numel() != train_keys.numel():
+        raise ValueError("The OGB training split contains duplicate undirected edges.")
+    _require_disjoint(train_keys, valid_keys, "training", "validation")
+    _require_disjoint(train_keys, test_keys, "training", "test")
+    _require_disjoint(valid_keys, test_keys, "validation", "test")
+    all_positive_keys = torch.cat((train_keys, valid_keys, test_keys))
+    _require_disjoint(
+        valid_negative_keys, all_positive_keys, "validation negatives", "known positives"
+    )
+    _require_disjoint(
+        test_negative_keys, all_positive_keys, "test negatives", "known positives"
+    )
+
+    graph_edge_index = torch.as_tensor(graph["edge_index"], dtype=torch.long)
+    if graph_edge_index.ndim != 2 or graph_edge_index.size(0) != 2:
+        raise ValueError("OGB graph edge_index must have shape [2, num_edges].")
+    graph_keys = torch.unique(
+        _pair_keys(graph_edge_index.t().contiguous(), num_nodes), sorted=True
+    )
+    expected_train_keys = torch.unique(train_keys, sorted=True)
+    if not torch.equal(graph_keys, expected_train_keys):
+        raise ValueError("OGB message-passing graph does not match the official train split.")
+
+    return DDISplit(
+        num_nodes=num_nodes,
+        train_edges=train_edges,
+        train_edge_index=to_undirected(train_edges.t().contiguous(), num_nodes=num_nodes),
+        valid_edges=valid_edges,
+        valid_negatives=valid_negatives,
+        test_edges=test_edges,
+        test_negatives=test_negatives,
+        split_name="benchmark",
+        split_seed=None,
+    )
+
+
+# -------------------------------------------------------------------------------------
+# 2. Molecular & Target-Protein Features
+# -------------------------------------------------------------------------------------
+FINGERPRINT_BITS = 2048
+MORGAN_RADIUS = 2
+
+
+@dataclass(frozen=True)
+class FeatureStats:
+    num_nodes: int
+    smiles_available: int
+    smiles_missing: int
+    smiles_invalid: int
+
+
+@dataclass(frozen=True)
+class TargetProteinStats:
+    num_nodes: int
+    annotated_nodes: int
+    unique_target_proteins: int
+    max_targets_per_node: int
+
+
+def load_morgan_features(
+    csv_path: str | Path,
+    num_nodes: int,
+) -> tuple[torch.Tensor, FeatureStats]:
+    csv_path = Path(csv_path)
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"SMILES feature CSV does not exist: {csv_path}")
+
+    features = np.zeros((num_nodes, FINGERPRINT_BITS + 1), dtype=np.float32)
+    seen = np.zeros(num_nodes, dtype=np.bool_)
+    generator = rdFingerprintGenerator.GetMorganGenerator(
+        radius=MORGAN_RADIUS,
+        fpSize=FINGERPRINT_BITS,
+        includeChirality=True,
+    )
+    smiles_available = 0
+    smiles_missing = 0
+    smiles_invalid = 0
+
+    with csv_path.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        required_fields = {"node_id", "isomeric_smiles", "canonical_smiles"}
+        if reader.fieldnames is None or not required_fields.issubset(reader.fieldnames):
+            raise ValueError(
+                f"{csv_path} must contain columns {sorted(required_fields)}."
+            )
+
+        for row_number, row in enumerate(reader, start=2):
+            node_id = int(row["node_id"])
+            if not 0 <= node_id < num_nodes:
+                raise ValueError(
+                    f"SMILES row {row_number} has node_id {node_id} outside "
+                    f"[0, {num_nodes})."
+                )
+            if seen[node_id]:
+                raise ValueError(f"SMILES CSV contains duplicate node_id {node_id}.")
+            seen[node_id] = True
+
+            smiles = row["isomeric_smiles"].strip() or row["canonical_smiles"].strip()
+            if not smiles:
+                features[node_id, -1] = 1.0
+                smiles_missing += 1
+                continue
+
+            molecule = Chem.MolFromSmiles(smiles)
+            if molecule is None:
+                features[node_id, -1] = 1.0
+                smiles_invalid += 1
+                continue
+
+            fingerprint = generator.GetFingerprint(molecule)
+            features[node_id, :FINGERPRINT_BITS] = np.fromiter(
+                (bit == "1" for bit in fingerprint.ToBitString()),
+                dtype=np.float32,
+                count=FINGERPRINT_BITS,
+            )
+            smiles_available += 1
+
+    missing_rows = np.flatnonzero(~seen)
+    if missing_rows.size:
+        preview = missing_rows[:10].tolist()
+        raise ValueError(
+            f"SMILES CSV is missing {missing_rows.size} node IDs; first missing: {preview}."
+        )
+    if not np.isfinite(features).all():
+        raise ValueError("Generated molecular features contain non-finite values.")
+
+    stats = FeatureStats(
+        num_nodes=num_nodes,
+        smiles_available=smiles_available,
+        smiles_missing=smiles_missing,
+        smiles_invalid=smiles_invalid,
+    )
+    return torch.from_numpy(features), stats
+
+
+def load_target_protein_indices(
+    csv_path: str | Path,
+    num_nodes: int,
+) -> tuple[torch.Tensor, dict[str, int], TargetProteinStats]:
+    csv_path = Path(csv_path)
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Target-protein CSV does not exist: {csv_path}")
+
+    targets_by_node: list[set[str]] = [set() for _ in range(num_nodes)]
+    seen = np.zeros(num_nodes, dtype=np.bool_)
+
+    with csv_path.open("r", encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames is None or "node_id" not in reader.fieldnames:
+            raise ValueError(f"{csv_path} must contain a node_id column.")
+        target_column = next(
+            (
+                column
+                for column in (
+                    "target_proteins",
+                    "target proteins",
+                    "targets",
+                    "target",
+                )
+                if column in reader.fieldnames
+            ),
+            None,
+        )
+        if target_column is None:
+            raise ValueError(
+                f"{csv_path} must contain a target_proteins, targets, or target column."
+            )
+
+        for row_number, row in enumerate(reader, start=2):
+            node_id = int(row["node_id"])
+            if not 0 <= node_id < num_nodes:
+                raise ValueError(
+                    f"Target-protein row {row_number} has node_id {node_id} outside "
+                    f"[0, {num_nodes})."
+                )
+            if seen[node_id]:
+                raise ValueError(
+                    f"Target-protein CSV contains duplicate node_id {node_id}."
+                )
+            seen[node_id] = True
+
+            raw_targets = (row.get(target_column) or "").strip()
+            if not raw_targets or raw_targets.casefold() == "missing":
+                continue
+            targets_by_node[node_id].update(
+                target_id
+                for value in raw_targets.split("|")
+                if (target_id := value.strip())
+                and target_id.casefold() != "missing"
+            )
+
+    missing_rows = np.flatnonzero(~seen)
+    if missing_rows.size:
+        preview = missing_rows[:10].tolist()
+        raise ValueError(
+            f"Target-protein CSV is missing {missing_rows.size} node IDs; "
+            f"first missing: {preview}."
+        )
+
+    unique_target_ids = sorted(
+        {target_id for targets in targets_by_node for target_id in targets}
+    )
+    vocabulary = {
+        target_id: index + 1
+        for index, target_id in enumerate(unique_target_ids)
+    }
+    max_targets_per_node = max(map(len, targets_by_node), default=0)
+    indices = torch.zeros(
+        (num_nodes, max(1, max_targets_per_node)),
+        dtype=torch.long,
+    )
+    for node_id, targets in enumerate(targets_by_node):
+        for column, target_id in enumerate(sorted(targets)):
+            indices[node_id, column] = vocabulary[target_id]
+
+    stats = TargetProteinStats(
+        num_nodes=num_nodes,
+        annotated_nodes=sum(bool(targets) for targets in targets_by_node),
+        unique_target_proteins=len(vocabulary),
+        max_targets_per_node=max_targets_per_node,
+    )
+    return indices, vocabulary, stats
+
+
+# -------------------------------------------------------------------------------------
+# 3. SAGE-Pool Model
+# -------------------------------------------------------------------------------------
+class NodeInput(nn.Module):
+    def __init__(
+        self,
+        num_nodes: int,
+        feature_dim: int | None,
+        input_mode: InputMode,
+        latent_dim: int = LATENT_DIM,
+        xavier_init: bool = False,
+        num_target_proteins: int = 0,
+        target_embedding_dim: int = TARGET_PROTEIN_EMBEDDING_DIM,
+    ) -> None:
+        super().__init__()
+        self.input_mode = input_mode
+        self.embedding: nn.Embedding | None = None
+        self.feature_projection: nn.Linear | None = None
+        self.target_protein_embedding: nn.Embedding | None = None
+
+        if input_mode in ("embeddings", "both"):
+            self.embedding = nn.Embedding(num_nodes, latent_dim)
+            if xavier_init:
+                nn.init.xavier_uniform_(self.embedding.weight)
+        if input_mode in ("features", "both"):
+            if feature_dim is None or feature_dim < 1:
+                raise ValueError(f"{input_mode} input requires a positive feature_dim.")
+            projection_input_dim = feature_dim
+            if num_target_proteins < 0:
+                raise ValueError("num_target_proteins must not be negative.")
+            if num_target_proteins > 0:
+                if target_embedding_dim < 1:
+                    raise ValueError("target_embedding_dim must be positive.")
+                self.target_protein_embedding = nn.Embedding(
+                    num_target_proteins + 1,
+                    target_embedding_dim,
+                    padding_idx=0,
+                )
+                projection_input_dim += target_embedding_dim + 1
+            if input_mode == "both":
+                projection_input_dim += latent_dim
+            self.feature_projection = nn.Linear(projection_input_dim, latent_dim)
+
+    def forward(
+        self,
+        node_features: torch.Tensor | None,
+        target_protein_indices: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if self.input_mode == "embeddings":
+            if self.embedding is None:
+                raise RuntimeError("Embedding-only input is missing its embedding table.")
+            return self.embedding.weight
+
+        if node_features is None:
+            raise ValueError(f"{self.input_mode} input requires node features.")
+        if self.feature_projection is None:
+            raise RuntimeError(f"{self.input_mode} input is missing its projection layer.")
+
+        if self.target_protein_embedding is not None:
+            if target_protein_indices is None:
+                raise ValueError(
+                    f"{self.input_mode} input requires target-protein indices."
+                )
+            if target_protein_indices.ndim != 2:
+                raise ValueError("Target-protein indices must be a 2D tensor.")
+            if target_protein_indices.size(0) != node_features.size(0):
+                raise ValueError(
+                    "Target-protein indices must have one row per node feature."
+                )
+            target_mask = target_protein_indices.ne(0)
+            target_vectors = self.target_protein_embedding(target_protein_indices)
+            target_mask_float = target_mask.unsqueeze(-1).to(target_vectors.dtype)
+            target_counts = target_mask_float.sum(dim=1).clamp_min(1.0)
+            pooled_targets = (target_vectors * target_mask_float).sum(dim=1)
+            pooled_targets = pooled_targets / target_counts
+            has_target = target_mask.any(dim=1, keepdim=True).to(target_vectors.dtype)
+            node_features = torch.cat(
+                (node_features, pooled_targets, has_target),
+                dim=-1,
+            )
+        elif target_protein_indices is not None:
+            raise ValueError(
+                "Target-protein indices were provided without a target embedding table."
+            )
+
+        if self.input_mode == "features":
+            return self.feature_projection(node_features)
+        if self.embedding is None:
+            raise RuntimeError("Combined input is missing its embedding table.")
+        return self.feature_projection(
+            torch.cat((self.embedding.weight, node_features), dim=-1)
+        )
+
+
+class SAGEEncoder(nn.Module):
+    def __init__(
+        self,
+        num_nodes: int,
+        feature_dim: int | None,
+        input_mode: InputMode,
+        dropout: float,
+        latent_dim: int = LATENT_DIM,
+        num_target_proteins: int = 0,
+        target_embedding_dim: int = TARGET_PROTEIN_EMBEDDING_DIM,
+    ) -> None:
+        super().__init__()
+        self.node_input = NodeInput(
+            num_nodes,
+            feature_dim,
+            input_mode,
+            latent_dim,
+            xavier_init=True,
+            num_target_proteins=num_target_proteins,
+            target_embedding_dim=target_embedding_dim,
+        )
+        self.conv1 = SAGEConv(latent_dim, latent_dim, aggr="max", project=True)
+        self.bn1 = nn.BatchNorm1d(latent_dim)
+        self.conv2 = SAGEConv(latent_dim, latent_dim, aggr="max", project=True)
+        self.bn2 = nn.BatchNorm1d(latent_dim)
+        self.dropout = dropout
+
+    def forward(
+        self,
+        edge_index: torch.Tensor,
+        node_features: torch.Tensor | None,
+        target_protein_indices: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        x = self.node_input(node_features, target_protein_indices)
+        x = F.relu(self.bn1(self.conv1(x, edge_index)))
+        x = F.dropout(x, p=self.dropout, training=self.training)
+        return self.bn2(self.conv2(x, edge_index))
+
+
+class MLPDecoder(nn.Module):
+    def __init__(self, latent_dim: int, dropout: float) -> None:
+        super().__init__()
+        self.network = nn.Sequential(
+            nn.Linear(latent_dim, latent_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(latent_dim, 1),
+        )
+
+    def forward(
+        self, node_embeddings: torch.Tensor, edge_pairs: torch.Tensor
+    ) -> torch.Tensor:
+        source, target = edge_pairs.unbind(dim=-1)
+        pair_features = node_embeddings[source] * node_embeddings[target]
+        return self.network(pair_features).squeeze(-1)
+
+
+class SAGEPoolModel(nn.Module):
+    def __init__(
+        self,
+        num_nodes: int,
+        feature_dim: int | None,
+        input_mode: InputMode,
+        dropout: float,
+        num_target_proteins: int = 0,
+        target_embedding_dim: int = TARGET_PROTEIN_EMBEDDING_DIM,
+    ) -> None:
+        super().__init__()
+        self.encoder = SAGEEncoder(
+            num_nodes,
+            feature_dim,
+            input_mode,
+            dropout,
+            latent_dim=LATENT_DIM,
+            num_target_proteins=num_target_proteins,
+            target_embedding_dim=target_embedding_dim,
+        )
+        self.decoder = MLPDecoder(LATENT_DIM, dropout)
+
+
+# -------------------------------------------------------------------------------------
+# 4. Training & Evaluation
+# -------------------------------------------------------------------------------------
+SCORE_FIELDS = (
+    "split",
+    "split_seed",
+    "model",
+    "input_mode",
+    "trial",
+    "seed",
+    "dropout",
+    "learning_rate",
+    "batch_size",
+    "embedding_dim",
+    "target_vocab_size",
+    "target_embedding_dim",
+    "max_epochs",
+    "best_epoch",
+    "best_valid_hits20",
+    "best_valid_hits50",
+    "best_valid_roc_auc",
+    "valid_ogb_hits20",
+    "test_ogb_hits20",
+    *(
+        f"{split}_{metric}_at_{k}"
+        for split in ("valid", "test")
+        for k in (20, 50, 100)
+        for metric in ("hits", "precision", "recall")
+    ),
+    "test_hits20",
+    "test_hits50",
+    "valid_roc_auc",
+    "test_roc_auc",
+    "checkpoint",
+)
+
+
+@dataclass(frozen=True)
+class TrialConfig:
+    dropout: float
+    learning_rate: float
+    batch_size: int
+
+
+@dataclass(frozen=True)
+class EvaluationMetrics:
+    ogb_hits20: float
+    hits_at_20: float
+    precision_at_20: float
+    recall_at_20: float
+    hits_at_50: float
+    precision_at_50: float
+    recall_at_50: float
+    hits_at_100: float
+    precision_at_100: float
+    recall_at_100: float
+    roc_auc: float
+
+    def as_csv_columns(self, prefix: str) -> dict[str, float]:
+        values = {
+            "ogb_hits20": self.ogb_hits20,
+            "hits_at_20": self.hits_at_20,
+            "precision_at_20": self.precision_at_20,
+            "recall_at_20": self.recall_at_20,
+            "hits_at_50": self.hits_at_50,
+            "precision_at_50": self.precision_at_50,
+            "recall_at_50": self.recall_at_50,
+            "hits_at_100": self.hits_at_100,
+            "precision_at_100": self.precision_at_100,
+            "recall_at_100": self.recall_at_100,
+            "roc_auc": self.roc_auc,
+        }
+        return {f"{prefix}_{name}": value for name, value in values.items()}
+
+
+@dataclass(frozen=True)
+class FitResult:
+    best_epoch: int
+    best_valid_hits20: float
+    best_valid_hits50: float
+    best_valid_roc_auc: float
+    best_valid_metrics: EvaluationMetrics
+    checkpoint: Path
+
+
+@contextmanager
+def _tee_output(log_path: Path) -> Iterator[None]:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        saved_stdout = os.dup(1)
+        saved_stderr = os.dup(2)
+    except OSError:
+        yield
+        return
+
+    try:
+        tee_process = subprocess.Popen(
+            ["tee", str(log_path)],
+            stdin=subprocess.PIPE,
+            stdout=saved_stdout,
+            stderr=saved_stderr,
+        )
+    except OSError:
+        os.close(saved_stdout)
+        os.close(saved_stderr)
+        yield
+        return
+
+    if tee_process.stdin is None:
+        os.close(saved_stdout)
+        os.close(saved_stderr)
+        yield
+        return
+
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(tee_process.stdin.fileno(), 1)
+        os.dup2(tee_process.stdin.fileno(), 2)
+        yield
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os.dup2(saved_stdout, 1)
+            os.dup2(saved_stderr, 2)
+            tee_process.stdin.close()
+            return_code = tee_process.wait()
+            os.close(saved_stdout)
+            os.close(saved_stderr)
+    if return_code != 0:
+        raise RuntimeError(f"Writing the run log failed (tee exit code {return_code}).")
+
+
+def _set_seed(seed: int) -> None:
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _format_elapsed(seconds: float) -> str:
+    return str(timedelta(seconds=round(seconds)))
+
+
+def _truncate_learning_rate(learning_rate: float) -> float:
+    return math.trunc(learning_rate * 100_000) / 100_000
+
+
+def sample_trial_config(rng: random.Random, input_mode: InputMode) -> TrialConfig:
+    search_space = SEARCH_SPACES[input_mode]
+    log_learning_rate = rng.uniform(
+        math.log(search_space.learning_rate_min),
+        math.log(search_space.learning_rate_max),
+    )
+    learning_rate = _truncate_learning_rate(math.exp(log_learning_rate))
+    dropout_hundredths = rng.randint(
+        int(round(search_space.dropout_min * 100)),
+        int(round(search_space.dropout_max * 100)),
+    )
+    return TrialConfig(
+        dropout=dropout_hundredths / 100,
+        learning_rate=learning_rate,
+        batch_size=rng.choice(search_space.batch_sizes),
+    )
+
+
+def _model_features(
+    input_mode: InputMode, node_features: torch.Tensor
+) -> torch.Tensor | None:
+    return None if input_mode == "embeddings" else node_features
+
+
+def train_epoch(
+    model: SAGEPoolModel,
+    split: DDISplit,
+    train_edge_index: torch.Tensor,
+    node_features: torch.Tensor | None,
+    target_protein_indices: torch.Tensor | None,
+    batch_size: int,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    loader_generator: torch.Generator,
+) -> float:
+    model.train()
+    edge_loader = DataLoader(
+        split.train_edges,
+        batch_size=batch_size,
+        shuffle=True,
+        generator=loader_generator,
+    )
+    total_loss = 0.0
+    num_batches = len(edge_loader)
+
+    for positive_batch in edge_loader:
+        positive_batch = positive_batch.to(device)
+        negative_batch = sample_undirected_negatives(
+            split.train_edge_index,
+            split.num_nodes,
+            positive_batch.size(0),
+        ).to(device)
+        optimizer.zero_grad()
+        node_embeddings = model.encoder(
+            train_edge_index, node_features, target_protein_indices
+        )
+        positive_logits = model.decoder(node_embeddings, positive_batch)
+        negative_logits = model.decoder(node_embeddings, negative_batch)
+        positive_loss = F.binary_cross_entropy_with_logits(
+            positive_logits, torch.ones_like(positive_logits)
+        )
+        negative_loss = F.binary_cross_entropy_with_logits(
+            negative_logits, torch.zeros_like(negative_logits)
+        )
+        loss = positive_loss + negative_loss
+        if not torch.isfinite(loss).item():
+            raise RuntimeError("Training produced a non-finite loss.")
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item()
+
+    if num_batches == 0:
+        raise RuntimeError("Training split produced no batches.")
+    return total_loss / num_batches
+
+
+@torch.no_grad()
+def _compute_hits_at_k(
+    positive_predictions: torch.Tensor,
+    negative_predictions: torch.Tensor,
+    k: int,
+) -> tuple[float, float, float]:
+    if k < 1:
+        raise ValueError("k must be at least 1")
+    if positive_predictions.numel() == 0:
+        raise ValueError("At least one positive score is required.")
+    if negative_predictions.numel() < k:
+        raise ValueError(f"Hits@{k} requires at least {k} negatives.")
+
+    negative_threshold = torch.topk(negative_predictions, k).values[-1]
+    hits_at_k = float(
+        (positive_predictions > negative_threshold).float().mean().item()
+    )
+
+    candidate_scores = torch.cat((positive_predictions, negative_predictions))
+    top_k_indices = torch.topk(candidate_scores, k).indices
+    true_positives_at_k = int(
+        (top_k_indices < positive_predictions.numel()).sum().item()
+    )
+    precision_at_k = true_positives_at_k / k
+    recall_at_k = true_positives_at_k / positive_predictions.numel()
+    return hits_at_k, precision_at_k, recall_at_k
+
+
+@torch.no_grad()
+def evaluate_hits(
+    model: SAGEPoolModel,
+    train_edge_index: torch.Tensor,
+    positive_edges: torch.Tensor,
+    negative_edges: torch.Tensor,
+    node_features: torch.Tensor | None,
+    target_protein_indices: torch.Tensor | None,
+    evaluator: Evaluator,
+    device: torch.device,
+) -> EvaluationMetrics:
+    model.eval()
+    node_embeddings = model.encoder(
+        train_edge_index, node_features, target_protein_indices
+    )
+
+    def predict(edge_pairs: torch.Tensor) -> torch.Tensor:
+        predictions = []
+        for start in range(0, edge_pairs.size(0), PREDICTION_BATCH_SIZE):
+            batch = edge_pairs[start : start + PREDICTION_BATCH_SIZE].to(device)
+            predictions.append(model.decoder(node_embeddings, batch).cpu())
+        return torch.cat(predictions)
+
+    positive_predictions = predict(positive_edges)
+    negative_predictions = predict(negative_edges)
+    predictions = {
+        "y_pred_pos": positive_predictions,
+        "y_pred_neg": negative_predictions,
+    }
+    ogb_hits20 = float(evaluator.eval(predictions)["hits@20"])
+    hits20, precision20, recall20 = _compute_hits_at_k(
+        positive_predictions, negative_predictions, k=20
+    )
+    hits50, precision50, recall50 = _compute_hits_at_k(
+        positive_predictions, negative_predictions, k=50
+    )
+    hits100, precision100, recall100 = _compute_hits_at_k(
+        positive_predictions, negative_predictions, k=100
+    )
+    labels = torch.cat(
+        (
+            torch.ones_like(positive_predictions, dtype=torch.int64),
+            torch.zeros_like(negative_predictions, dtype=torch.int64),
+        )
+    )
+    scores = torch.cat((positive_predictions, negative_predictions))
+    roc_auc = float(roc_auc_score(labels.numpy(), scores.numpy()))
+
+    return EvaluationMetrics(
+        ogb_hits20=ogb_hits20,
+        hits_at_20=hits20,
+        precision_at_20=precision20,
+        recall_at_20=recall20,
+        hits_at_50=hits50,
+        precision_at_50=precision50,
+        recall_at_50=recall50,
+        hits_at_100=hits100,
+        precision_at_100=precision100,
+        recall_at_100=recall100,
+        roc_auc=roc_auc,
+    )
+
+
+def fit_trial(
+    input_mode: InputMode,
+    config: TrialConfig,
+    split: DDISplit,
+    train_edge_index: torch.Tensor,
+    features: torch.Tensor,
+    target_protein_indices: torch.Tensor,
+    target_protein_vocab: dict[str, int],
+    evaluator: Evaluator,
+    device: torch.device,
+    seed: int,
+    checkpoint: Path,
+) -> FitResult:
+    _set_seed(seed)
+    node_features = _model_features(input_mode, features.to(device))
+    active_target_indices = (
+        target_protein_indices if input_mode != "embeddings" else None
+    )
+    model = SAGEPoolModel(
+        num_nodes=split.num_nodes,
+        feature_dim=features.size(1),
+        input_mode=input_mode,
+        dropout=config.dropout,
+        num_target_proteins=(
+            len(target_protein_vocab) if input_mode != "embeddings" else 0
+        ),
+    ).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config.learning_rate)
+    loader_generator = torch.Generator(device="cpu")
+    loader_generator.manual_seed(seed)
+
+    best_valid_hits20 = float("-inf")
+    best_valid_hits50 = 0.0
+    best_valid_roc_auc = 0.0
+    best_valid_metrics: EvaluationMetrics | None = None
+    best_epoch = 0
+    stale_checks = 0
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+
+    for epoch in range(1, MAX_EPOCHS + 1):
+        epoch_started_at = perf_counter()
+        mean_loss = train_epoch(
+            model,
+            split,
+            train_edge_index,
+            node_features,
+            active_target_indices,
+            config.batch_size,
+            optimizer,
+            device,
+            loader_generator,
+        )
+        should_validate = epoch == 1 or epoch % VALIDATION_INTERVAL == 0
+        if not should_validate:
+            print(
+                f"sage-pool/{input_mode} epoch {epoch:03d} "
+                f"loss={mean_loss:.4f} "
+                f"epoch_time={perf_counter() - epoch_started_at:.1f}s",
+                flush=True,
+            )
+            continue
+
+        valid_metrics = evaluate_hits(
+            model,
+            train_edge_index,
+            split.valid_edges,
+            split.valid_negatives,
+            node_features,
+            active_target_indices,
+            evaluator,
+            device,
+        )
+        valid_hits20 = valid_metrics.ogb_hits20
+        valid_hits50 = valid_metrics.hits_at_50
+        valid_roc_auc = valid_metrics.roc_auc
+        print(
+            f"sage-pool/{input_mode} epoch {epoch:03d} "
+            f"loss={mean_loss:.4f} valid_hits@20={valid_hits20:.4f} "
+            f"valid_hits@50={valid_hits50:.4f} "
+            f"valid_hits@100={valid_metrics.hits_at_100:.4f}    "
+            f"epoch_time={perf_counter() - epoch_started_at:.1f}s \n"
+            f"valid_precision@20={valid_metrics.precision_at_20:.4f} "
+            f"valid_precision@50={valid_metrics.precision_at_50:.4f} "
+            f"valid_precision@100={valid_metrics.precision_at_100:.4f} \n"
+            f"valid_recall@20={valid_metrics.recall_at_20:.4f} "
+            f"valid_recall@50={valid_metrics.recall_at_50:.4f} "
+            f"valid_recall@100={valid_metrics.recall_at_100:.4f} "
+            f"ROC-AUC={valid_roc_auc:.4f} ",
+            flush=True,
+        )
+
+        if valid_hits20 > best_valid_hits20:
+            best_valid_hits20 = valid_hits20
+            best_valid_hits50 = valid_hits50
+            best_valid_roc_auc = valid_roc_auc
+            best_valid_metrics = valid_metrics
+            best_epoch = epoch
+            stale_checks = 0
+            torch.save(
+                {
+                    "model_state_dict": model.state_dict(),
+                    "model": "sage-pool",
+                    "input_mode": input_mode,
+                    "latent_dim": LATENT_DIM,
+                    "dropout": config.dropout,
+                    "learning_rate": config.learning_rate,
+                    "batch_size": config.batch_size,
+                    "seed": seed,
+                    "split": split.split_name,
+                    "split_seed": split.split_seed,
+                    "best_epoch": best_epoch,
+                    "best_valid_hits20": best_valid_hits20,
+                    "best_valid_hits50": best_valid_hits50,
+                    "best_valid_roc_auc": best_valid_roc_auc,
+                    "target_protein_vocab": target_protein_vocab,
+                    "target_embedding_dim": (
+                        TARGET_PROTEIN_EMBEDDING_DIM
+                        if input_mode != "embeddings"
+                        else 0
+                    ),
+                },
+                checkpoint,
+            )
+        else:
+            stale_checks += 1
+            if stale_checks >= EARLY_STOPPING_CHECKS:
+                break
+
+    if best_epoch == 0 or best_valid_metrics is None:
+        raise RuntimeError("Training completed without a validation checkpoint.")
+    return FitResult(
+        best_epoch,
+        best_valid_hits20,
+        best_valid_hits50,
+        best_valid_roc_auc,
+        best_valid_metrics,
+        checkpoint,
+    )
+
+
+def run_sage_pool() -> None:
+    run_started_at = perf_counter()
+    started_at = datetime.now()
+    run_dir = OUTPUT_DIR / started_at.strftime(
+        f"run_sage-pool_dim{LATENT_DIM}_{SPLIT_MODE}_seed{RUN_SEED}_%Y%m%d_%H%M%S"
+    )
+    log_path = run_dir / "run.log"
+
+    with _tee_output(log_path):
+        print(f"Saving terminal output to: {log_path.resolve()}", flush=True)
+        try:
+            benchmark = load_ogb_ddi(DATASET_ROOT)
+            splits: list[DDISplit] = []
+            if SPLIT_MODE in ("benchmark", "both"):
+                splits.append(benchmark)
+            if SPLIT_MODE in ("random", "both"):
+                splits.append(make_random_split(benchmark, RANDOM_SPLIT_SEED))
+
+            features, feature_stats = load_morgan_features(
+                FEATURE_CSV, benchmark.num_nodes
+            )
+            target_protein_indices, target_protein_vocab, target_stats = (
+                load_target_protein_indices(FEATURE_CSV, benchmark.num_nodes)
+            )
+            print(
+                f"Loaded {benchmark.num_nodes} nodes (latent_dim={LATENT_DIM}); "
+                f"Morgan fingerprints: {feature_stats.smiles_available} available, "
+                f"{feature_stats.smiles_missing} missing, "
+                f"{feature_stats.smiles_invalid} invalid.",
+                flush=True,
+            )
+            print(
+                f"Target proteins: {target_stats.annotated_nodes} annotated nodes, "
+                f"{target_stats.unique_target_proteins} unique IDs, "
+                f"up to {target_stats.max_targets_per_node} IDs per node.",
+                flush=True,
+            )
+            for split in splits:
+                split_seed = (
+                    f" seed={split.split_seed}" if split.split_seed is not None else ""
+                )
+                print(
+                    f"{split.split_name.title()} split{split_seed}: "
+                    f"{split.train_edges.size(0)} train positives, "
+                    f"{split.valid_edges.size(0)} validation positives/"
+                    f"{split.valid_negatives.size(0)} negatives, "
+                    f"{split.test_edges.size(0)} test positives/"
+                    f"{split.test_negatives.size(0)} negatives.",
+                    flush=True,
+                )
+
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            print(f"Device: {device}", flush=True)
+            target_protein_indices = target_protein_indices.to(device)
+            evaluator = Evaluator(name="ogbl-ddi")
+
+            scores_csv = run_dir / "scores.csv"
+            scores_csv.parent.mkdir(parents=True, exist_ok=True)
+            rng = random.Random(RUN_SEED)
+
+            with scores_csv.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=SCORE_FIELDS)
+                writer.writeheader()
+                for split in splits:
+                    train_edge_index = split.train_edge_index.to(device)
+                    for input_mode in INPUT_MODES:
+                        config = sample_trial_config(rng, input_mode)
+                        checkpoint = (
+                            run_dir
+                            / "checkpoints"
+                            / split.split_name
+                            / f"sage-pool_{input_mode}_seed{RUN_SEED}.pt"
+                        )
+                        print(
+                            f"\nRun {split.split_name}/sage-pool/{input_mode} "
+                            f"latent_dim={LATENT_DIM} seed={RUN_SEED} "
+                            f"dropout={config.dropout:.2f} "
+                            f"learning_rate={config.learning_rate:.5f} "
+                            f"batch_size={config.batch_size}",
+                            flush=True,
+                        )
+                        fit = fit_trial(
+                            input_mode=input_mode,
+                            config=config,
+                            split=split,
+                            train_edge_index=train_edge_index,
+                            features=features,
+                            target_protein_indices=target_protein_indices,
+                            target_protein_vocab=target_protein_vocab,
+                            evaluator=evaluator,
+                            device=device,
+                            seed=RUN_SEED,
+                            checkpoint=checkpoint,
+                        )
+                        model = SAGEPoolModel(
+                            num_nodes=split.num_nodes,
+                            feature_dim=features.size(1),
+                            input_mode=input_mode,
+                            dropout=config.dropout,
+                            num_target_proteins=(
+                                len(target_protein_vocab)
+                                if input_mode != "embeddings"
+                                else 0
+                            ),
+                        ).to(device)
+                        state = torch.load(
+                            fit.checkpoint, map_location=device, weights_only=True
+                        )
+                        model.load_state_dict(state["model_state_dict"])
+                        node_features = _model_features(
+                            input_mode, features.to(device)
+                        )
+                        active_target_indices = (
+                            target_protein_indices
+                            if input_mode != "embeddings"
+                            else None
+                        )
+                        test_metrics = evaluate_hits(
+                            model,
+                            train_edge_index,
+                            split.test_edges,
+                            split.test_negatives,
+                            node_features,
+                            active_target_indices,
+                            evaluator,
+                            device,
+                        )
+                        result: dict[str, object] = {
+                            "split": split.split_name,
+                            "split_seed": split.split_seed,
+                            "model": "sage-pool",
+                            "input_mode": input_mode,
+                            "trial": 1,
+                            "seed": RUN_SEED,
+                            "dropout": config.dropout,
+                            "learning_rate": f"{config.learning_rate:.5f}",
+                            "batch_size": config.batch_size,
+                            "embedding_dim": LATENT_DIM,
+                            "target_vocab_size": len(target_protein_vocab),
+                            "target_embedding_dim": (
+                                TARGET_PROTEIN_EMBEDDING_DIM
+                                if input_mode != "embeddings"
+                                else 0
+                            ),
+                            "max_epochs": MAX_EPOCHS,
+                            "best_epoch": fit.best_epoch,
+                            "best_valid_hits20": fit.best_valid_hits20,
+                            "best_valid_hits50": fit.best_valid_hits50,
+                            "best_valid_roc_auc": fit.best_valid_roc_auc,
+                            "test_hits20": test_metrics.ogb_hits20,
+                            "test_hits50": test_metrics.hits_at_50,
+                            "test_roc_auc": test_metrics.roc_auc,
+                            "checkpoint": fit.checkpoint.resolve(),
+                        }
+                        result.update(
+                            fit.best_valid_metrics.as_csv_columns("valid")
+                        )
+                        result.update(test_metrics.as_csv_columns("test"))
+                        writer.writerow(result)
+                        file.flush()
+                        print(
+                            f"Completed {split.split_name}/sage-pool/{input_mode}: "
+                            f"valid_hits@20={fit.best_valid_hits20:.4f} "
+                            f"valid_roc_auc={fit.best_valid_roc_auc:.4f} "
+                            f"test_hits@20={test_metrics.ogb_hits20:.4f} "
+                            f"test_roc_auc={test_metrics.roc_auc:.4f}",
+                            flush=True,
+                        )
+
+            print(f"All validation/test scores: {scores_csv.resolve()}", flush=True)
+        finally:
+            print(
+                f"Total run time: {_format_elapsed(perf_counter() - run_started_at)}",
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    run_sage_pool()
