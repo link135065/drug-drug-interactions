@@ -51,7 +51,8 @@ PROJECT_ROOT = Path.cwd()
 
 
 # -------------------------------------------------------------------------------------
-# Run Configuration (edit directly)
+# Run Configuration (edit directly to change run parameters
+# Currently set up to just run SAGE-Pool on Kaggle
 # -------------------------------------------------------------------------------------
 SplitName = Literal["benchmark", "random"]
 InputMode = Literal["embeddings", "features", "both"]

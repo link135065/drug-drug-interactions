@@ -1,4 +1,4 @@
-"""Plot run logs and validation/test score CSVs under ``part2/runs``."""
+"""Plot run logs and validation/test score CSVs under ``/runs``."""
 
 from __future__ import annotations
 
@@ -423,14 +423,14 @@ def main() -> None:
     parser.add_argument(
         "--runs-dir",
         type=Path,
-        default=project_dir / "part2" / "runs",
-        help="Directory containing one subdirectory per run (default: part2/runs).",
+        default=project_dir / "runs",
+        help="Directory containing one subdirectory per run (default: /runs).",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=project_dir / "part2" / "runs" / "plots",
-        help="Directory for generated PNG graphs (default: part2/runs/plots).",
+        default=project_dir / "runs" / "plots",
+        help="Directory for generated PNG graphs (default: /runs/plots).",
     )
     args = parser.parse_args()
     count = visualize_runs(args.runs_dir, args.output_dir)
