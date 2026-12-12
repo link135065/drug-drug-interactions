@@ -1,92 +1,89 @@
-Probably need to write a list of imports for pip to install before running the notebook.
+# OGBL-DDI Drug Interaction Prediction
 
+This project enriches the OGB link-prediction `ogbl-ddi` dataset with drug and
+chemical information, then trains and evaluates graph models for drug-drug
+interaction prediction.
 
+## Project files
 
-## bradenTemp 12/2
+- `HyperTuning.ipynb` is the main end-to-end modeling workflow. It loads
+  the graph and official splits, prepares node features, searches model
+  settings, and evaluates the resulting models.
+
+- `Sage_Pool_Kaggle.py` is a implementation for GraphSAGE with pooling that was ran with Kaggle using their GPU.
+
+- `enrich_ogbl_ddi.py` reads the OGB-DDI mappings and interaction edges along
+  with `drugbank_filtered.csv`. It creates `enriched_nodes.csv` and
+  `enriched_edges.csv` in the project root (and also writes
+  `enriched_ogbl_ddi.json`). Missing OGB mapping files are downloaded by the
+  script. Chemical lookups use Wikidata and PubChem; results are cached in
+  `pubchem_lookup_cache.json`.
+- `report_generator.py` summarizes the node and edge feature columns,
+  including the number and percentage of null values in each column. It also
+  prints dataset and graph statistics and writes `dataset_report.json`.
+
+- `visualize_logs.py` and `visualize_csvs.py` are utility scripts for plotting training logs and CSV files, respectively.
+
+-`Runs/` and `runs/` are directories where the model-training results are stored. Inside are the different runs and a folder: `plots/` where are visualizations of the training and validation loss and metrics are stored.
+
+## Requirements
+
+Use a Python environment with Jupyter, NumPy, pandas, OGB, RDKit, PyTorch,
+PyTorch Geometric, and `requests` installed. Install PyTorch for your platform
+and accelerator first, then follow the
+[PyTorch Geometric installation instructions](https://pytorch-geometric.readthedocs.io/en/latest/install/installation.html).
+The remaining packages can be installed with:
+
+```bash
+python -m pip install torch torch_geometric jupyter numpy pandas ogb rdkit requests
 ```
-    EMB_DIM = 128  
-    DROPOUT = 0.3  
-    LR = 0.005
-    BATCH_SIZE = 65536
-    EPOCHS = 20
+
+## Download the dataset
+
+The dataset is available from the
+[Open Graph Benchmark link prediction datasets page](https://ogb.stanford.edu/docs/linkprop/)
+under **ogbl-ddi**. Download the dataset from that page and place/extract it
+under the project root in this layout:
+
+```text
+project-root/
+└── dataset/
+    └── ogbl_ddi/
 ```
-Best Valid Hits@20: 0.4950
-Final Test Hits@20 (at best validation): 0.1116
-Test ROC-AUC (at best validation): 0.9962
-Test average precision (at best validation): 0.9965
 
-## bradenTemp 12/3
-```
-    EMB_DIM = 128 
-    DROPOUT = 0.6  
-    LR = 0.005
-    BATCH_SIZE = 65536
-    EPOCHS = 100
-```
-Best Valid Hits@20: 0.6044
-Final Test Hits@20 (at best validation): 0.4635
-Test ROC-AUC (at best validation): 0.9983
-Test average precision (at best validation): 0.9986
+The main notebook uses the OGB loader with `dataset/` as its root; the loader
+can download the official dataset there when it is not already present. The
+enrichment script separately downloads the OGB mapping files it needs if they
+are missing. In either case, run commands from the project root (the directory
+containing this README and the notebooks).
 
+## Run the workflow
 
-## Notes from AI:
-### Enrichment of node features:
-- SMILES fields look swapped. As I know Wikidata's properties, P233 is canonical SMILES and P2017 is isomeric. PubChem has also renamed its SMILES fields, so check that canonical_smiles isn't mostly empty.
-- Skip enriched_edges.csv for features. Its descriptions column has the leakage problem above.
+1. Make sure `drugbank_filtered.csv` is in the project root.
+2. From the project root, generate the enriched CSV files:
 
+   ```bash
+   python enrich_ogbl_ddi.py
+   ```
 
-## data report 12/7
+   This step may take time because it performs external chemical-data lookups.
+   The command-line options include `--dataset-dir` (default `dataset`) and
+   `--output-dir` (default `.`).
+3. Optionally inspect feature coverage and missing values:
 
-================================================================================
-DATASET REPORT
-================================================================================
+   ```bash
+   python report_generator.py
+   ```
 
-Node Statistics
-----------------------------------------
-Rows: 4,267
-Columns: 10
-Memory: 2.71 MB
+   The report reads `enriched_nodes.csv` and `enriched_edges.csv` from the
+   current directory. Use `--input-dir PATH` to read them from another
+   directory.
+4. Open `HyperTuning.ipynb` in Jupyter or VS Code, select the environment
+   with the required packages, and run the notebook from top to bottom. Its
+   configuration and final run cells control the search and evaluation; results
+   are saved under `Runs/`.
 
-Chemical Coverage
-----------------------------------------
-name_present                   100.00%
-smiles_present                  85.28%
-canonical_smiles_present        39.75%
-inchi_present                   85.28%
-inchikey_present                85.28%
-pubchem_present                 84.67%
-
-Edge Statistics
-----------------------------------------
-Rows: 1,067,910
-Columns: 7
-Memory: 405.8 MB
-
-Graph Statistics
-----------------------------------------
-num_nodes: 4267
-num_edges: 1067910
-density: 0.11733326477328875
-degree: {'mean': 500.5437075228498, 'median': 446.0, 'max': 2234, 'min': 1}
-
-Missing Value Summary
-----------------------------------------
-NODE node_id                0.00% missing
-NODE drugbank_id            0.00% missing
-NODE name                   0.00% missing
-NODE pubchem_cid           15.33% missing
-NODE isomeric_smiles       14.72% missing
-NODE canonical_smiles      60.25% missing
-NODE inchi                 14.72% missing
-NODE inchikey              14.72% missing
-NODE target_proteins       47.81% missing
-NODE transporter           83.71% missing
-EDGE source_node_id         0.00% missing
-EDGE target_node_id         0.00% missing
-EDGE source_drugbank_id     0.00% missing
-EDGE target_drugbank_id     0.00% missing
-EDGE source_name            0.00% missing
-EDGE target_name            0.00% missing
-EDGE descriptions           0.00% missing
-
-Report written to dataset_report.json
+The main workflow can create the enriched files itself if
+`enriched_nodes.csv` is missing, but running the enrichment command first makes
+the data-preparation step explicit and allows `report_generator.py` to run
+before model training.

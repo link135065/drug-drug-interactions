@@ -1,0 +1,13 @@
+split,split_seed,model,input_mode,trial,seed,dropout,learning_rate,batch_size,best_epoch,best_valid_hits20,best_valid_hits50,checkpoint
+benchmark,,gcn,embeddings,1,42,0.11,0.00072,32768,5,0.19741701563424702,0.2862482964992523,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/benchmark/gcn_embeddings_trial01.pt
+benchmark,,gcn,features,1,42,0.54,0.00026,16384,5,0.25135404415345086,0.3182659149169922,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/benchmark/gcn_features_trial01.pt
+benchmark,,gcn,both,1,42,0.67,0.00075,32768,5,0.27998561679239486,0.3469274640083313,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/benchmark/gcn_both_trial01.pt
+benchmark,,sage,embeddings,1,42,0.17,0.00051,16384,10,0.3509502655649529,0.49319419264793396,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/benchmark/sage_embeddings_trial01.pt
+benchmark,,sage,features,1,42,0.57,0.00034,16384,10,0.21226468098495008,0.40980905294418335,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/benchmark/sage_features_trial01.pt
+benchmark,,sage,both,1,42,0.32,0.00161,65536,10,0.28663785030976335,0.4487186074256897,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/benchmark/sage_both_trial01.pt
+random,42,gcn,embeddings,1,42,0.19,0.00021,32768,5,2.8092254965306065e-05,0.011620829813182354,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/random/gcn_embeddings_trial01.pt
+random,42,gcn,features,1,42,0.72,0.0003,16384,10,0.18344242492344862,0.24149039387702942,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/random/gcn_features_trial01.pt
+random,42,gcn,both,1,42,0.41,0.00038,32768,10,0.19980148139824516,0.2561170756816864,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/random/gcn_both_trial01.pt
+random,42,sage,embeddings,1,42,0.51,0.00045,32768,10,0.20235787660008803,0.2771207392215729,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/random/sage_embeddings_trial01.pt
+random,42,sage,features,1,42,0.67,0.00081,16384,5,0.14871103370134187,0.2621007263660431,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/random/sage_features_trial01.pt
+random,42,sage,both,1,42,0.11,0.00097,16384,10,0.29805882518189736,0.48107048869132996,/home/bradenatolman/cs_major_wsl/5640/final/Runs/workflow_20261208_175349/checkpoints/random/sage_both_trial01.pt

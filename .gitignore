@@ -1,13 +1,12 @@
 dataset/*
 .vscode
-*.pt
+
 
 enriched*
 pubchem_lookup_cache.json
 
 __pycache__/*
 
-.python-version
-pyproject.toml
-uv.lock
-checkpoints/*
+
+
+**/plots/*

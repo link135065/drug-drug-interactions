@@ -390,7 +390,6 @@ def main():
     nodes = read_node_mapping(mapping_dir / "nodeidx2drugid.csv.gz")
     descriptions = read_descriptions(mapping_dir / "ddi_description.csv.gz", nodes)
 
-
     if args["node_limit"]:
         nodes = {node_id: node for node_id, node in nodes.items() if node_id < args["node_limit"]}
 
