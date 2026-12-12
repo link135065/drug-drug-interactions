@@ -28,7 +28,7 @@ interaction prediction.
 
 ## Requirements
 
-Use a Python environment with Jupyter, NumPy, pandas, OGB, RDKit, PyTorch,
+Use a Python 3.12 or 3.13 environment with Jupyter, NumPy, pandas, OGB, RDKit, PyTorch,
 PyTorch Geometric, and `requests` installed. Install PyTorch for your platform
 and accelerator first, then follow the
 [PyTorch Geometric installation instructions](https://pytorch-geometric.readthedocs.io/en/latest/install/installation.html).
