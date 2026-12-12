@@ -6,10 +6,12 @@ interaction prediction.
 
 ## Project files
 
-- `ogb_ddi_workflow.ipynb` is the main end-to-end modeling workflow. It loads
+- `HyperTuning.ipynb` is the main end-to-end modeling workflow. It loads
   the graph and official splits, prepares node features, searches model
   settings, and evaluates the resulting models.
-- `HyperTuning.ipynb` is the hyperparameter-tuning notebook.
+
+- `Sage_Pool_Kaggle.py` is a implementation for GraphSAGE with pooling that was ran with Kaggle using their GPU.
+
 - `enrich_ogbl_ddi.py` reads the OGB-DDI mappings and interaction edges along
   with `drugbank_filtered.csv`. It creates `enriched_nodes.csv` and
   `enriched_edges.csv` in the project root (and also writes
@@ -19,6 +21,10 @@ interaction prediction.
 - `report_generator.py` summarizes the node and edge feature columns,
   including the number and percentage of null values in each column. It also
   prints dataset and graph statistics and writes `dataset_report.json`.
+
+- `visualize_logs.py` and `visualize_csvs.py` are utility scripts for plotting training logs and CSV files, respectively.
+
+-`Runs/` and `runs/` are directories where the model-training results are stored. Inside are the different runs and a folder: `plots/` where are visualizations of the training and validation loss and metrics are stored.
 
 ## Requirements
 
